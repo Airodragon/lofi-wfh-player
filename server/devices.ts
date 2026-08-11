@@ -7,7 +7,7 @@ interface RegisteredListener {
 const listeners = new Map<string, RegisteredListener>()
 let activeSessionId: string | null = null
 
-const STALE_MS = 45_000
+const STALE_MS = 90_000
 
 function pickMostRecent(excludeSessionId?: string): RegisteredListener | null {
   let best: RegisteredListener | null = null

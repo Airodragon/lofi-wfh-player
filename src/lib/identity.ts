@@ -1,6 +1,8 @@
 import { pickRandomAvatarId } from './avatars'
+import { clearAuthToken, setAuthToken } from './api'
 
 const SESSION_KEY = 'lofi_wfh_session'
+const TOKEN_EXP_KEY = 'lofi_wfh_token_exp'
 const NICKNAME_KEY = 'lofi_wfh_nickname'
 const AVATAR_KEY = 'lofi_wfh_avatar'
 const CUSTOM_NICK_KEY = 'lofi_wfh_custom_nick'
@@ -54,12 +56,28 @@ const CREATURES = [
 const BLOCKLIST = ['fuck', 'shit', 'ass', 'bitch', 'damn']
 
 export function getSessionId(): string {
-  let id = localStorage.getItem(SESSION_KEY)
-  if (!id) {
-    id = crypto.randomUUID()
-    localStorage.setItem(SESSION_KEY, id)
-  }
+  const id = localStorage.getItem(SESSION_KEY)
+  if (!id) throw new Error('Session not initialized')
   return id
+}
+
+export function hasStoredSession(): boolean {
+  const id = localStorage.getItem(SESSION_KEY)
+  const token = localStorage.getItem('lofi_wfh_token')
+  const exp = Number(localStorage.getItem(TOKEN_EXP_KEY) ?? 0)
+  return Boolean(id && token && exp > Date.now())
+}
+
+export function saveSession(sessionId: string, token: string, expiresAt: number): void {
+  localStorage.setItem(SESSION_KEY, sessionId)
+  setAuthToken(token)
+  localStorage.setItem(TOKEN_EXP_KEY, String(expiresAt))
+}
+
+export function clearSession(): void {
+  localStorage.removeItem(SESSION_KEY)
+  localStorage.removeItem(TOKEN_EXP_KEY)
+  clearAuthToken()
 }
 
 function generateUsername(): string {

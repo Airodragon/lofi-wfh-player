@@ -13,6 +13,7 @@ import { SkipToast } from './components/SkipToast'
 import { useBackground, useKeyboardShortcuts } from './hooks/useBackground'
 import { useFullscreen } from './hooks/useFullscreen'
 import { clearStoredRoom, getStoredRoom } from './lib/room'
+import { SessionGate } from './components/SessionGate'
 import { stopAllPlayback } from './lib/audioLifecycle'
 
 const COACH_KEY = 'lofi_wfh_coach_seen'
@@ -82,23 +83,21 @@ export default function App() {
     setIsSwitching(false)
   }
 
-  if (isSwitching) {
-    return (
-      <div className="flex h-full w-full items-center justify-center bg-[#0a0a0a]">
-        <span className="glass rounded-full px-6 py-3 text-sm font-medium text-white/80">
-          Switching room…
-        </span>
-      </div>
-    )
-  }
-
-  if (!room) {
-    return <RoomPicker onSelect={setRoom} />
-  }
-
   return (
-    <RadioProvider key={room} room={room}>
-      <AppContent room={room} onLeaveRoom={leaveRoom} />
-    </RadioProvider>
+    <SessionGate>
+      {isSwitching ? (
+        <div className="flex h-full w-full items-center justify-center bg-[#0a0a0a]">
+          <span className="glass rounded-full px-6 py-3 text-sm font-medium text-white/80">
+            Switching room…
+          </span>
+        </div>
+      ) : !room ? (
+        <RoomPicker onSelect={setRoom} />
+      ) : (
+        <RadioProvider key={room} room={room}>
+          <AppContent room={room} onLeaveRoom={leaveRoom} />
+        </RadioProvider>
+      )}
+    </SessionGate>
   )
 }

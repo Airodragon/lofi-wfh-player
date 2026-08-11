@@ -3,12 +3,126 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Lo-Fi WFH Focus Player — chill beats with real Spotify playback" />
+
+    <title>Lo-Fi WFH — Free Lo-Fi Radio for Focus, Study &amp; Work From Home</title>
+    <meta
+      name="description"
+      content="Listen to lo-fi hip hop beats 24/7 with others. Free shared radio for studying, deep focus, and work from home. Request songs, vote on the queue — no login required."
+    />
+    <meta
+      name="keywords"
+      content="lo-fi, lofi, lo fi beats, lo-fi radio, study music, focus music, work from home, WFH, chill beats, lo-fi hip hop, concentration music, study radio, ambient beats, productivity music"
+    />
+    <meta name="author" content="Lo-Fi WFH" />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+    <meta name="googlebot" content="index, follow" />
+    <link rel="canonical" href="__SITE_URL__/" />
+    <link rel="alternate" hreflang="en" href="__SITE_URL__/" />
+    <link rel="alternate" hreflang="x-default" href="__SITE_URL__/" />
+
     <meta name="theme-color" content="#0a0a0a" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="application-name" content="Lo-Fi WFH" />
+    <meta name="apple-mobile-web-app-title" content="Lo-Fi WFH" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="format-detection" content="telephone=no" />
+
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-32x32.png" type="image/png" sizes="32x32" />
+    <link rel="icon" href="/favicon-16x16.png" type="image/png" sizes="16x16" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Lo-Fi WFH" />
+    <meta property="og:title" content="Lo-Fi WFH — Free Lo-Fi Radio for Focus &amp; Study" />
+    <meta
+      property="og:description"
+      content="Always-on shared lo-fi radio. Same queue, same beat, 24 hours a day. Perfect for studying, coding, and working from home."
+    />
+    <meta property="og:url" content="__SITE_URL__/" />
+    <meta property="og:image" content="__SITE_URL__/og-image.jpg" />
+    <meta property="og:image:alt" content="Lo-Fi WFH — cozy anime study scene with rain on the window" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="800" />
+    <meta property="og:locale" content="en_US" />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Lo-Fi WFH — Free Lo-Fi Radio for Focus &amp; Study" />
+    <meta
+      name="twitter:description"
+      content="Always-on shared lo-fi radio for study, focus, and WFH. Request songs and vote on the queue — no login needed."
+    />
+    <meta name="twitter:image" content="__SITE_URL__/og-image.jpg" />
+    <meta name="twitter:image:alt" content="Lo-Fi WFH — cozy anime study scene with rain on the window" />
+
     <link rel="manifest" href="/manifest.json" />
-    <title>Lo-Fi WFH</title>
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "__SITE_URL__/#website",
+            "url": "__SITE_URL__/",
+            "name": "Lo-Fi WFH",
+            "description": "Free always-on shared lo-fi radio for focus, study, and work from home.",
+            "inLanguage": "en-US"
+          },
+          {
+            "@type": "WebApplication",
+            "@id": "__SITE_URL__/#app",
+            "name": "Lo-Fi WFH",
+            "url": "__SITE_URL__/",
+            "description": "Listen to lo-fi hip hop beats 24/7 with others. Shared radio with song requests, voting, and animated backgrounds.",
+            "applicationCategory": "MusicApplication",
+            "operatingSystem": "Web browser",
+            "browserRequirements": "Requires JavaScript. Requires HTML5 audio.",
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            },
+            "featureList": [
+              "24/7 shared lo-fi radio",
+              "Spotify and YouTube playback rooms",
+              "Song requests with community voting",
+              "Animated lo-fi backgrounds",
+              "No login required"
+            ],
+            "isAccessibleForFree": true,
+            "inLanguage": "en-US"
+          },
+          {
+            "@type": "RadioStation",
+            "@id": "__SITE_URL__/#station",
+            "name": "Lo-Fi WFH",
+            "url": "__SITE_URL__/",
+            "description": "Always-on lo-fi hip hop radio for studying and working from home.",
+            "broadcastServiceTier": "free",
+            "genre": ["Lo-Fi", "Hip Hop", "Study Music", "Focus Music"]
+          }
+        ]
+      }
+    </script>
   </head>
   <body class="h-full overflow-hidden bg-[#0a0a0a]">
+    <noscript>
+      <main style="max-width:42rem;margin:2rem auto;padding:0 1rem;font-family:system-ui,sans-serif;color:#f5f5f5;background:#0a0a0a;line-height:1.6">
+        <h1>Lo-Fi WFH — Shared Lo-Fi Radio</h1>
+        <p>
+          Free always-on lo-fi hip hop radio for studying, deep focus, and work from home.
+          Join a live room, listen with others, request songs, and vote on the queue.
+        </p>
+        <p>
+          Choose the <strong>Spotify room</strong> for premium audio or the
+          <strong>YouTube room</strong> for free playback — no account required.
+        </p>
+        <p>Enable JavaScript to start listening.</p>
+      </main>
+    </noscript>
     <div id="root" class="h-full"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

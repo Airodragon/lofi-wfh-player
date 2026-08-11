@@ -1,5 +1,5 @@
 import type { SpotifyPlayer as SpotifyWebPlayer } from './types'
-import { apiUrl } from '../api'
+import { authFetch } from '../api'
 
 const SYNC_INTERVAL_MS = 8_000
 const DRIFT_THRESHOLD_MS = 3_000
@@ -97,7 +97,7 @@ class SpotifyPlayerManager {
     const player = new window.Spotify.Player({
       name: 'Lo-Fi WFH Radio',
       getOAuthToken: (cb) => {
-        fetch(apiUrl('/api/token'))
+        authFetch('/api/token?room=spotify')
           .then((r) => {
             if (!r.ok) throw new Error('Token unavailable — run npm run auth:spotify')
             return r.json()
@@ -162,10 +162,9 @@ class SpotifyPlayerManager {
     const deviceId = await this.ensureReady()
     await this.player!.activateElement()
 
-    const res = await fetch(apiUrl('/api/register-device'), {
+    const res = await authFetch('/api/register-device', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ deviceId, sessionId, room: 'spotify' }),
+      body: JSON.stringify({ deviceId, room: 'spotify' }),
     })
 
     if (!res.ok) {
@@ -178,11 +177,10 @@ class SpotifyPlayerManager {
     return this.deviceId
   }
 
-  async syncPlayback(sessionId: string): Promise<void> {
-    await fetch(apiUrl('/api/sync-device'), {
+  async syncPlayback(): Promise<void> {
+    await authFetch('/api/sync-device', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sessionId, room: 'spotify' }),
+      body: JSON.stringify({ room: 'spotify' }),
     }).catch(() => {
       // best-effort sync on track changes
     })
@@ -204,7 +202,7 @@ class SpotifyPlayerManager {
 
     if (currentUri && currentUri !== target.spotifyUri) {
       this.pausedSince = null
-      await this.syncPlayback(target.sessionId)
+      await this.syncPlayback()
       return
     }
 
@@ -259,12 +257,10 @@ class SpotifyPlayerManager {
 
   private async unregisterFromServer(): Promise<void> {
     if (!this.sessionId) return
-    const sessionId = this.sessionId
     try {
-      await fetch(apiUrl('/api/unregister-device'), {
+      await authFetch('/api/unregister-device', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId, room: 'spotify' }),
+        body: JSON.stringify({ room: 'spotify' }),
         keepalive: true,
       })
     } catch {

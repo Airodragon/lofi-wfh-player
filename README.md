@@ -97,6 +97,33 @@ Drop videos into `assets/videos/` and photos into `assets/image/`. Similar filen
 - **Spotify room**: server controls queue; browser tab is the Spotify Connect device
 - **YouTube room**: server resolves YouTube video IDs; browser plays via hidden IFrame
 
+## Security
+
+The API uses **signed session tokens** (no user accounts). Visitors complete a one-time Cloudflare Turnstile check, then receive a token valid for 7 days.
+
+| Protection | What it stops |
+|------------|---------------|
+| Signed session tokens | Network-tab replay with fake UUIDs |
+| WebSocket proof-of-presence | Skip/vote/request without an active tab |
+| IP rate limits | Session farming and queue flooding |
+| Locked `/api/token` | Stealing the Spotify access token |
+| Turnstile on session mint | Automated bot abuse |
+
+### Required for production
+
+```env
+# Backend (Railway)
+SESSION_SECRET=           # openssl rand -hex 32
+TURNSTILE_SECRET_KEY=     # Cloudflare Turnstile secret
+
+# Frontend (Vercel)
+VITE_TURNSTILE_SITE_KEY=  # Cloudflare Turnstile site key
+```
+
+Create a Turnstile widget at [Cloudflare Dashboard](https://dash.cloudflare.com/) → Turnstile. Add your Vercel domain to allowed hostnames.
+
+In local dev, Turnstile is skipped when keys are unset.
+
 ## Deploy (Vercel + Railway)
 
 **Vercel alone won't work** — this app needs a always-on Node server with WebSockets and SQLite. Use:
@@ -120,6 +147,8 @@ SPOTIFY_CLIENT_SECRET=
 SPOTIFY_REFRESH_TOKEN=
 SPOTIFY_PLAYLIST_ID=
 NODE_ENV=production
+SESSION_SECRET=
+TURNSTILE_SECRET_KEY=
 ALLOWED_ORIGINS=https://your-app.vercel.app
 ```
 
@@ -134,11 +163,15 @@ Run `npm run auth:spotify` locally first to get `SPOTIFY_REFRESH_TOKEN`, then pa
 
 1. Import the same GitHub repo at [vercel.com](https://vercel.com)
 2. Framework preset: **Vite**
-3. Add environment variable:
+3. Add environment variables:
 
 ```env
 VITE_API_URL=https://your-railway-url.up.railway.app
+VITE_SITE_URL=https://your-app.vercel.app
+VITE_TURNSTILE_SITE_KEY=
 ```
+
+`VITE_SITE_URL` powers canonical URLs, Open Graph tags, `sitemap.xml`, and `robots.txt`. Set it to your exact Vercel production URL after the first deploy.
 
 4. Deploy
 

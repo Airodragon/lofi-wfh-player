@@ -29,3 +29,60 @@ export function wsUrl(path: string, params?: Record<string, string>): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   return `${protocol}//${window.location.host}${normalized}`
 }
+
+const TOKEN_KEY = 'lofi_wfh_token'
+
+export function getAuthToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY)
+}
+
+export function setAuthToken(token: string): void {
+  localStorage.setItem(TOKEN_KEY, token)
+}
+
+export function clearAuthToken(): void {
+  localStorage.removeItem(TOKEN_KEY)
+}
+
+export async function authFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const token = getAuthToken()
+  const headers = new Headers(init.headers)
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  if (init.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+  return fetch(apiUrl(path), { ...init, headers })
+}
+
+export async function mintSession(turnstileToken: string): Promise<{
+  sessionId: string
+  token: string
+  expiresAt: number
+}> {
+  const res = await fetch(apiUrl('/api/session'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ turnstileToken }),
+  })
+  const data = (await res.json()) as {
+    sessionId?: string
+    token?: string
+    expiresAt?: number
+    error?: string
+  }
+  if (!res.ok || !data.sessionId || !data.token) {
+    throw new Error(data.error ?? 'Could not create session')
+  }
+  return { sessionId: data.sessionId, token: data.token, expiresAt: data.expiresAt ?? 0 }
+}
+
+export async function verifySession(): Promise<boolean> {
+  const token = getAuthToken()
+  if (!token) return false
+  try {
+    const res = await authFetch('/api/session/verify')
+    return res.ok
+  } catch {
+    return false
+  }
+}

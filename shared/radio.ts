@@ -52,6 +52,11 @@ export interface SkipVoter {
 
 export type PlaybackStatus = 'idle' | 'loading' | 'buffering' | 'playing' | 'error'
 
+export interface PresenceState {
+  onlineCount: number
+  listeners: ListenerProfile[]
+}
+
 export interface RadioState {
   nowPlaying: TrackInfo | null
   startedAt: number | null

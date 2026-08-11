@@ -8,8 +8,8 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import type { Leaderboard, PlaybackStatus, RadioState, Room, SearchResult, SkipVoter } from '../../shared/radio'
-import { apiUrl, wsUrl } from '../lib/api'
+import type { Leaderboard, PlaybackStatus, PresenceState, RadioState, Room, SearchResult, SkipVoter } from '../../shared/radio'
+import { apiUrl, wsUrl, authFetch, getAuthToken } from '../lib/api'
 import { getIdentity, getDisplayNickname, getAvatarId } from '../lib/identity'
 
 function playbackKeyFrom(state: RadioState): string | null {
@@ -65,6 +65,17 @@ const defaultState: RadioState = {
 }
 
 const SKIP_COOLDOWN_MS = 5 * 60 * 1000
+const HEARTBEAT_MS = 5_000
+const PRESENCE_POLL_MS = 15_000
+
+function mergePresence(prev: RadioState, presence: PresenceState & { skipVoteThreshold: number }): RadioState {
+  return {
+    ...prev,
+    onlineCount: presence.onlineCount,
+    listeners: presence.listeners,
+    skipVoteThreshold: presence.skipVoteThreshold,
+  }
+}
 
 function parseSkipCooldownError(error: string): number | null {
   const match = error.match(/^Wait (\d+)s before skipping again$/)
@@ -177,19 +188,51 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
       })
   }, [room])
 
+  const fetchPresence = useCallback(() => {
+    return fetch(apiUrl('/api/presence', { room }))
+      .then((r) => r.json())
+      .then((data: PresenceState & { skipVoteThreshold: number }) => {
+        setState((prev) => mergePresence(prev, data))
+        return data
+      })
+      .catch(() => null)
+  }, [room])
+
   useEffect(() => {
     let ws: WebSocket | null = null
     let retryTimer: number | null = null
     let heartbeatTimer: number | null = null
+    let authenticated = false
+
+    const startHeartbeat = () => {
+      if (heartbeatTimer) clearInterval(heartbeatTimer)
+      sendHeartbeat()
+      heartbeatTimer = window.setInterval(() => {
+        sendHeartbeat()
+      }, HEARTBEAT_MS)
+    }
+
+    const onConnected = () => {
+      setConnected(true)
+      fetchState()
+      sendPresence()
+      sendHeartbeat()
+      startHeartbeat()
+      void fetchPresence()
+    }
 
     const connectWs = () => {
-      ws = new WebSocket(wsUrl('/api/live', { room, session: sessionId }))
+      authenticated = false
+      ws = new WebSocket(wsUrl('/api/live', { room }))
       wsRef.current = ws
 
       ws.onopen = () => {
-        setConnected(true)
-        fetchState()
-        sendPresence()
+        const token = getAuthToken()
+        if (!token) {
+          ws?.close()
+          return
+        }
+        ws?.send(JSON.stringify({ type: 'auth', token }))
       }
       ws.onclose = () => {
         setConnected(false)
@@ -201,9 +244,18 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
         try {
           const msg = JSON.parse(event.data) as {
             type: string
-            data: RadioState | { voters: SkipVoter[] }
+            data: RadioState | PresenceState & { skipVoteThreshold: number } | { voters: SkipVoter[]; sessionId?: string }
           }
+          if (msg.type === 'auth_ok') {
+            authenticated = true
+            onConnected()
+            return
+          }
+          if (!authenticated) return
           if (msg.type === 'state') setState(msg.data as RadioState)
+          if (msg.type === 'presence') {
+            setState((prev) => mergePresence(prev, msg.data as PresenceState & { skipVoteThreshold: number }))
+          }
           if (msg.type === 'skipped') {
             const payload = msg.data as { voters: SkipVoter[] }
             if (payload.voters?.length) setSkipNotice(payload.voters)
@@ -217,17 +269,13 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
     fetchState()
     connectWs()
 
-    heartbeatTimer = window.setInterval(() => {
-      sendHeartbeat()
-    }, 10_000)
-
     return () => {
       if (retryTimer) clearTimeout(retryTimer)
       if (heartbeatTimer) clearInterval(heartbeatTimer)
       ws?.close()
       wsRef.current = null
     }
-  }, [room, sessionId, fetchState, sendPresence, sendHeartbeat])
+  }, [room, fetchState, fetchPresence, sendPresence, sendHeartbeat])
 
   useEffect(() => {
     const key = playbackKeyFrom(state)
@@ -262,32 +310,55 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
   }, [state.nowPlaying, state.startedAt, state.positionMs, room])
 
   useEffect(() => {
+    const poll = () => void fetchPresence()
+    poll()
+    const id = window.setInterval(poll, PRESENCE_POLL_MS)
+    return () => clearInterval(id)
+  }, [fetchPresence])
+
+  useEffect(() => {
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         fetchState().then(() => {
           sendPresence()
+          sendHeartbeat()
+          void fetchPresence()
           resyncFnRef.current?.()
         })
       }
     }
+    const onFocus = () => {
+      sendHeartbeat()
+      void fetchPresence()
+    }
+    const onOnline = () => {
+      sendPresence()
+      sendHeartbeat()
+      void fetchPresence()
+    }
+
     document.addEventListener('visibilitychange', onVisibility)
-    return () => document.removeEventListener('visibilitychange', onVisibility)
-  }, [fetchState, sendPresence])
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('online', onOnline)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('focus', onFocus)
+      window.removeEventListener('online', onOnline)
+    }
+  }, [fetchState, fetchPresence, sendPresence, sendHeartbeat])
 
   const search = useCallback(async (q: string) => {
-    const res = await fetch(apiUrl(`/api/search?q=${encodeURIComponent(q)}`))
+    const res = await authFetch(`/api/search?q=${encodeURIComponent(q)}`)
     if (!res.ok) throw new Error('Search failed')
     return res.json() as Promise<SearchResult[]>
   }, [])
 
   const requestTrack = useCallback(
     async (spotifyUri: string) => {
-      const res = await fetch(apiUrl('/api/request'), {
+      const res = await authFetch('/api/request', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           spotifyUri,
-          sessionId,
           room,
           nickname: getDisplayNickname(),
           avatarId: getAvatarId(),
@@ -297,17 +368,15 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
       if (!res.ok) return { ok: false, error: data.error ?? 'Request failed' }
       return { ok: true }
     },
-    [sessionId, room],
+    [room],
   )
 
   const vote = useCallback(
     async (requestId: number) => {
-      const res = await fetch(apiUrl('/api/vote'), {
+      const res = await authFetch('/api/vote', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           requestId,
-          sessionId,
           room,
           nickname: getDisplayNickname(),
           avatarId: getAvatarId(),
@@ -317,17 +386,15 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
       if (!res.ok) return { ok: false, error: data.error ?? 'Vote failed' }
       return { ok: true }
     },
-    [sessionId, room],
+    [room],
   )
 
   const voteSkip = useCallback(async () => {
     setIsVotingSkip(true)
     try {
-      const res = await fetch(apiUrl('/api/vote-skip'), {
+      const res = await authFetch('/api/vote-skip', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          sessionId,
           room,
           nickname: getDisplayNickname(),
           avatarId: getAvatarId(),
@@ -351,7 +418,7 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
     } finally {
       setIsVotingSkip(false)
     }
-  }, [sessionId, room])
+  }, [room])
 
   const fetchLeaderboard = useCallback(async () => {
     const res = await fetch(apiUrl('/api/leaderboard', { room }))

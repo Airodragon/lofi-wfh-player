@@ -27,7 +27,7 @@ import { startTrackOnDevice, ensureDevicePlaying, enableAutopilotShuffleOnce } f
 import { getActiveSessionId } from './devices.js'
 import { fetchVideoMetadata, findYoutubeVideo } from './youtube.js'
 import { getDefaultYoutubeTrack, initDefaultYoutubeTrack, isDefaultYoutubeUri } from './youtubeDefault.js'
-import { getListenerCount, getListeners } from './presence.js'
+import { getListenerCount, getListeners, hasMinPresence, PRESENCE_MIN_MS } from './presence.js'
 
 const REQUEST_COOLDOWN_MS = 3 * 60 * 1000
 const SKIP_COOLDOWN_MS = 5 * 60 * 1000
@@ -472,6 +472,11 @@ export async function handleVoteSkip(
   if (lastSkip && Date.now() - lastSkip < SKIP_COOLDOWN_MS) {
     const waitSec = Math.ceil((SKIP_COOLDOWN_MS - (Date.now() - lastSkip)) / 1000)
     return { ok: false, error: `Wait ${waitSec}s before skipping again` }
+  }
+
+  if (!hasMinPresence(room, sessionId, PRESENCE_MIN_MS)) {
+    const waitSec = Math.ceil(PRESENCE_MIN_MS / 1000)
+    return { ok: false, error: `Listen for ${waitSec}s before voting to skip` }
   }
 
   const added = addSkipVote(room, key, sessionId, nickname, avatarId)

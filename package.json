@@ -14,7 +14,7 @@
     "start": "tsx server/index.ts",
     "auth:spotify": "tsx scripts/spotify-auth.ts",
     "deploy:railway": "bash scripts/deploy-railway.sh",
-    "build": "tsc -b && vite build",
+    "build": "node scripts/generate-seo.mjs && tsc -b && vite build",
     "preview": "vite preview"
   },
   "dependencies": {
