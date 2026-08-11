@@ -20,9 +20,7 @@ export function useTheme() {
 }
 
 export function useKeyboardShortcuts(handlers: {
-  onTogglePlay: () => void
   onNext: () => void
-  onPrevious: () => void
   onToggleFullscreen?: () => void
 }) {
   useEffect(() => {
@@ -32,14 +30,9 @@ export function useKeyboardShortcuts(handlers: {
 
       switch (e.code) {
         case 'Space':
-          e.preventDefault()
-          handlers.onTogglePlay()
-          break
         case 'ArrowRight':
+          e.preventDefault()
           handlers.onNext()
-          break
-        case 'ArrowLeft':
-          handlers.onPrevious()
           break
         case 'KeyF':
           if (e.metaKey || e.ctrlKey || e.altKey) return

@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import type { Room } from '../shared/radio.js'
 
 const CLIENT_ID = process.env.SPOTIFY_CLIENT_ID ?? process.env.VITE_SPOTIFY_CLIENT_ID ?? ''
 const CLIENT_SECRET = process.env.SPOTIFY_CLIENT_SECRET ?? ''
@@ -15,7 +16,7 @@ let playlistCache: Array<{
   albumArt: string | null
   durationMs: number
 }> = []
-let playlistIndex = 0
+let playlistIndexByRoom = new Map<Room, number>()
 
 export function isSpotifyConfigured(): boolean {
   return Boolean(CLIENT_ID && REFRESH_TOKEN)
@@ -171,11 +172,14 @@ async function tryLoadPlaylistItems(playlistId: string): Promise<boolean> {
     durationMs: t.duration_ms,
   }))
 
-  playlistIndex = Math.floor(Math.random() * playlistCache.length)
+  playlistIndexByRoom = new Map<Room, number>([
+    ['spotify', Math.floor(Math.random() * playlistCache.length)],
+    ['youtube', Math.floor(Math.random() * playlistCache.length)],
+  ])
   return true
 }
 
-export function getNextPlaylistTrack() {
+export function getRandomPlaylistTrack() {
   if (playlistCache.length === 0) {
     return {
       spotifyUri: 'spotify:track:0',
@@ -185,8 +189,66 @@ export function getNextPlaylistTrack() {
       durationMs: 180_000,
     }
   }
-  const track = playlistCache[playlistIndex % playlistCache.length]
-  playlistIndex++
+  const index = Math.floor(Math.random() * playlistCache.length)
+  return playlistCache[index]
+}
+
+async function getRecommendationTrack() {
+  const params = new URLSearchParams({
+    seed_playlists: PLAYLIST_ID,
+    limit: '20',
+  })
+  const response = await spotifyFetch(`/recommendations?${params}`)
+  if (!response.ok) return null
+
+  const data = (await response.json()) as {
+    tracks: Array<{
+      uri: string
+      name: string
+      duration_ms: number
+      artists: { name: string }[]
+      album: { images: { url: string }[] }
+    }>
+  }
+
+  const tracks = data.tracks?.filter((t) => t.uri && t.name) ?? []
+  if (tracks.length === 0) return null
+
+  const pick = tracks[Math.floor(Math.random() * tracks.length)]
+  return {
+    spotifyUri: pick.uri,
+    title: pick.name,
+    artist: pick.artists.map((a) => a.name).join(', '),
+    albumArt: pick.album.images[0]?.url ?? null,
+    durationMs: pick.duration_ms,
+  }
+}
+
+export async function getNextSpotifyAutopilotTrack() {
+  if (Math.random() < 0.5) {
+    try {
+      const rec = await getRecommendationTrack()
+      if (rec) return rec
+    } catch (err) {
+      console.warn('Spotify recommendations failed:', err)
+    }
+  }
+  return getRandomPlaylistTrack()
+}
+
+export function getNextPlaylistTrack(room: Room) {
+  if (playlistCache.length === 0) {
+    return {
+      spotifyUri: 'spotify:track:0',
+      title: 'Lo-Fi Beats',
+      artist: 'Chill Hop',
+      albumArt: null,
+      durationMs: 180_000,
+    }
+  }
+  let index = playlistIndexByRoom.get(room) ?? 0
+  const track = playlistCache[index % playlistCache.length]
+  playlistIndexByRoom.set(room, index + 1)
   return track
 }
 

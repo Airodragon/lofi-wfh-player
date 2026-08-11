@@ -2,15 +2,24 @@
 
 A full-screen lo-fi focus player with **shared radio** — visitors open the site and listen immediately. No Spotify Connect required. Song requests are vote-weighted and play in order of popularity.
 
-Playback uses **Spotify Web Playback SDK** with the owner's Premium account — no YouTube.
+Playback supports **two independent rooms** — pick on open:
+
+| Room | Playback | VPN | Premium |
+|------|----------|-----|---------|
+| **Spotify** | Web Playback SDK (best quality) | Turn VPN **off** | Owner needs Premium |
+| **YouTube** | YouTube IFrame (free) | Works with VPN | No |
+
+Each room has its own queue, now-playing track, and online count. Search still uses Spotify metadata on the server.
 
 ## Features
 
-- Shared radio — everyone hears the same track, synced via WebSocket
+- Two rooms — Spotify or YouTube playback
+- Shared radio per room — everyone in a room hears the same track
 - No visitor login — tap once to start audio (browser autoplay policy)
 - Request songs — search Spotify, vote to bump tracks up the queue
 - Live online count in the top bar
 - Video/photo backgrounds with low-power mode
+- **Switch room** anytime from the top bar
 
 ## Owner setup (one time)
 
@@ -58,12 +67,17 @@ Opens:
 
 ## Visitor experience
 
-1. Open `http://127.0.0.1:5173`
+1. Open the site and **choose a room** (Spotify or YouTube)
 2. Tap **"Tap to start listening"** once
 3. Click **Request** to search and add songs
 4. Vote on queued tracks to bump them up
+5. Use **Switch room** in the top bar to change rooms
 
 No credentials, no Spotify Connect.
+
+**Spotify room:** disable VPN before entering if your network blocks Spotify.
+
+**YouTube room:** free playback; occasional ads; some tracks may not match perfectly.
 
 ## Background scenes
 
@@ -73,15 +87,15 @@ Drop videos into `assets/videos/` and photos into `assets/image/`. Similar filen
 
 | Key | Action |
 |-----|--------|
-| `Space` | Play / Pause |
-| `→` | Skip track |
+| `Space` / `→` | Vote to skip |
 | `F` | Full screen |
 
 ## Architecture
 
-- **Frontend** (Vite + React): UI, Spotify Web Playback SDK, WebSocket client
-- **Backend** (Express + SQLite): queue, votes, Spotify API, live broadcast
-- **Playback**: Server controls queue; browser tab acts as the Spotify Connect device
+- **Frontend** (Vite + React): room picker, Spotify or YouTube player, WebSocket client
+- **Backend** (Express + SQLite): per-room queue, votes, Spotify API, YouTube resolution
+- **Spotify room**: server controls queue; browser tab is the Spotify Connect device
+- **YouTube room**: server resolves YouTube video IDs; browser plays via hidden IFrame
 
 ## Deploy (Vercel + Railway)
 
@@ -149,8 +163,10 @@ Redeploy Railway after updating.
 | Issue | Fix |
 |-------|-----|
 | "Radio server offline" | Run `npm run dev` (starts both client + server) |
-| No music after tap | Confirm **Spotify Premium**; re-run `npm run auth:spotify`; hard-refresh the page |
-| "Failed to initialize player" | Re-run `npm run auth:spotify` (needs `streaming` scope); close other Spotify sessions |
+| No music after tap (Spotify room) | Turn off VPN; confirm Premium; re-run `npm run auth:spotify` |
+| No music after tap (YouTube room) | Check if YouTube is blocked; try skip or another song |
+| "No YouTube match" | Track not on YouTube — skip or request another song |
+| VPN blocks Spotify | Use **YouTube room** instead |
 | Search fails | Verify `SPOTIFY_REFRESH_TOKEN` in `.env` |
 | "Premium required" | Web Playback SDK needs a Spotify Premium account |
 | Multiple tabs fighting | Only one browser tab should be the active player |

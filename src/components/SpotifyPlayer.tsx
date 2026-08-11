@@ -1,52 +1,94 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useRadio } from '../context/RadioProvider'
 import { spotifyPlayerManager } from '../lib/spotify/playerManager'
+import { apiUrl } from '../lib/api'
 
-export function SpotifyPlayer() {
-  const { setPlayerConnected, updateLocalPosition } = useRadio()
+interface SpotifyPlayerProps {
+  onSwitchRoom: () => void
+}
+
+function isConnectionError(message: string): boolean {
+  const lower = message.toLowerCase()
+  return (
+    lower.includes('timed out') ||
+    lower.includes('failed to load') ||
+    lower.includes('connection') ||
+    lower.includes('vpn') ||
+    lower.includes('authentication')
+  )
+}
+
+export function SpotifyPlayer({ onSwitchRoom }: SpotifyPlayerProps) {
+  const { sessionId, state, setPlayerConnected, setPlaybackStatus, updateLocalPosition } =
+    useRadio()
   const [needsInteraction, setNeedsInteraction] = useState(true)
-  const [sdkReady, setSdkReady] = useState(false)
   const [playerError, setPlayerError] = useState<string | null>(null)
   const [isStarting, setIsStarting] = useState(false)
+  const playbackKeyRef = useRef<string | null>(null)
+
+  const playbackKey = state.nowPlaying
+    ? `${state.nowPlaying.spotifyUri}:${state.startedAt ?? 0}`
+    : null
+
+  const keepLive = () => {
+    void spotifyPlayerManager.resumeIfPaused()
+    void fetch(apiUrl('/api/ensure-live'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ room: 'spotify' }),
+    }).catch(() => {})
+  }
 
   useEffect(() => {
-    let mounted = true
-
-    spotifyPlayerManager
-      .ensureReady()
-      .then(() => {
-        if (mounted) {
-          setSdkReady(true)
-          setPlayerConnected(true)
-        }
-      })
-      .catch((err) => {
-        if (mounted) {
-          setPlayerError(err instanceof Error ? err.message : 'Spotify connection failed')
-        }
-      })
-
-    const unsubscribe = spotifyPlayerManager.onPosition((positionMs) => {
+    const unsubPosition = spotifyPlayerManager.onPosition((positionMs) => {
       updateLocalPosition(positionMs)
     })
 
+    const unsubPlayback = spotifyPlayerManager.onPlaybackState((paused) => {
+      if (paused) keepLive()
+      setPlaybackStatus('playing')
+    })
+
     return () => {
-      mounted = false
-      unsubscribe()
+      unsubPosition()
+      unsubPlayback()
+      void spotifyPlayerManager.stop()
+      setPlayerConnected(false)
     }
-  }, [setPlayerConnected, updateLocalPosition])
+  }, [setPlayerConnected, setPlaybackStatus, updateLocalPosition])
+
+  useEffect(() => {
+    if (needsInteraction || !playbackKey || playbackKey === playbackKeyRef.current) return
+    playbackKeyRef.current = playbackKey
+    if (state.activeSpotifySessionId === sessionId) {
+      void spotifyPlayerManager.syncPlayback(sessionId)
+    }
+  }, [needsInteraction, playbackKey, sessionId, state.activeSpotifySessionId])
 
   const startListening = async () => {
     setIsStarting(true)
     setPlayerError(null)
 
     try {
-      await spotifyPlayerManager.activateAndStart()
-      setSdkReady(true)
+      await spotifyPlayerManager.activateAndStart(sessionId)
       setPlayerConnected(true)
       setNeedsInteraction(false)
+      setPlaybackStatus('playing')
+      keepLive()
     } catch (err) {
       setPlayerError(err instanceof Error ? err.message : 'Tap again to enable audio')
+      setPlaybackStatus('error')
+    } finally {
+      setIsStarting(false)
+    }
+  }
+
+  const retryConnection = async () => {
+    setPlayerError(null)
+    setIsStarting(true)
+    try {
+      await spotifyPlayerManager.stop()
+      await startListening()
     } finally {
       setIsStarting(false)
     }
@@ -54,27 +96,60 @@ export function SpotifyPlayer() {
 
   if (!needsInteraction) return null
 
-  return (
-    <>
-      <button
-        type="button"
-        onClick={startListening}
-        disabled={isStarting}
-        className="absolute inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm transition hover:bg-black/40 disabled:cursor-wait"
-      >
-        <span className="glass rounded-full px-6 py-3 text-sm font-medium text-white">
-          {isStarting
-            ? 'Starting…'
-            : sdkReady
-              ? 'Tap to start listening'
-              : 'Connecting to Spotify…'}
-        </span>
-      </button>
-      {playerError && (
-        <div className="absolute bottom-32 left-1/2 z-[60] max-w-sm -translate-x-1/2 rounded-full bg-red-900/80 px-4 py-2 text-center text-xs text-red-100">
-          {playerError}
+  if (playerError) {
+    const vpnHint = isConnectionError(playerError)
+
+    return (
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 top-14 z-50 flex items-center justify-center bg-black/25 px-4">
+        <div className="glass-strong pointer-events-auto w-full max-w-md rounded-2xl p-6 text-center shadow-2xl">
+          <p className="text-base font-semibold text-white">Spotify couldn&apos;t connect</p>
+          <p className="mt-2 text-sm text-white/55">
+            {vpnHint
+              ? "VPN may block joining this room. Try the YouTube room if you can't connect."
+              : playerError}
+          </p>
+          {!vpnHint && (
+            <p className="mt-1 text-xs text-white/40">{playerError}</p>
+          )}
+          <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-center">
+            <button
+              type="button"
+              onClick={() => void retryConnection()}
+              disabled={isStarting}
+              className="rounded-full bg-white/10 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-white/15 disabled:opacity-50"
+            >
+              {isStarting ? 'Retrying…' : 'Try again'}
+            </button>
+            <button
+              type="button"
+              onClick={onSwitchRoom}
+              className="rounded-full bg-red-500/20 px-5 py-2.5 text-sm font-medium text-red-100 ring-1 ring-red-400/30 transition hover:bg-red-500/30"
+            >
+              Switch to YouTube room
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={onSwitchRoom}
+            className="mt-4 text-xs text-white/45 underline-offset-2 hover:text-white/70 hover:underline"
+          >
+            Or use Switch room in the top bar
+          </button>
         </div>
-      )}
-    </>
+      </div>
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => void startListening()}
+      disabled={isStarting}
+      className="absolute inset-x-0 bottom-0 top-14 z-50 flex items-center justify-center bg-black/15 transition hover:bg-black/25 disabled:cursor-wait"
+    >
+      <span className="glass rounded-full px-6 py-3 text-sm font-medium text-white">
+        {isStarting ? 'Connecting to Spotify…' : 'Tap to join the live stream'}
+      </span>
+    </button>
   )
 }

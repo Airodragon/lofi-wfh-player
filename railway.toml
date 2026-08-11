@@ -7,3 +7,6 @@ startCommand = "npm run start"
 healthcheckPath = "/api/health"
 healthcheckTimeout = 120
 restartPolicyType = "on_failure"
+
+[build.env]
+NIXPACKS_NODE_VERSION = "20"

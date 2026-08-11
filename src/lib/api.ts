@@ -4,15 +4,21 @@ export function getApiBase(): string {
   return base.replace(/\/$/, '')
 }
 
-export function apiUrl(path: string): string {
-  const base = getApiBase()
+function withQuery(path: string, params: Record<string, string>): string {
   const normalized = path.startsWith('/') ? path : `/${path}`
-  return base ? `${base}${normalized}` : normalized
+  const search = new URLSearchParams(params).toString()
+  return search ? `${normalized}?${search}` : normalized
 }
 
-export function wsUrl(path: string): string {
+export function apiUrl(path: string, params?: Record<string, string>): string {
   const base = getApiBase()
-  const normalized = path.startsWith('/') ? path : `/${path}`
+  const fullPath = params ? withQuery(path, params) : path.startsWith('/') ? path : `/${path}`
+  return base ? `${base}${fullPath}` : fullPath
+}
+
+export function wsUrl(path: string, params?: Record<string, string>): string {
+  const base = getApiBase()
+  const normalized = params ? withQuery(path, params) : path.startsWith('/') ? path : `/${path}`
 
   if (base) {
     const url = new URL(base)

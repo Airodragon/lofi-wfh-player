@@ -44,20 +44,32 @@ function loadSpotifySdk(): Promise<void> {
 }
 
 type PositionListener = (positionMs: number) => void
+type PlaybackStateListener = (paused: boolean) => void
 
 class SpotifyPlayerManager {
   private player: SpotifyWebPlayer | null = null
   private deviceId: string | null = null
+  private sessionId: string | null = null
   private initPromise: Promise<string> | null = null
   private positionListeners = new Set<PositionListener>()
+  private playbackStateListeners = new Set<PlaybackStateListener>()
 
   onPosition(listener: PositionListener): () => void {
     this.positionListeners.add(listener)
     return () => this.positionListeners.delete(listener)
   }
 
+  onPlaybackState(listener: PlaybackStateListener): () => void {
+    this.playbackStateListeners.add(listener)
+    return () => this.playbackStateListeners.delete(listener)
+  }
+
   private emitPosition(positionMs: number) {
     for (const listener of this.positionListeners) listener(positionMs)
+  }
+
+  private emitPlaybackState(paused: boolean) {
+    for (const listener of this.playbackStateListeners) listener(paused)
   }
 
   async ensureReady(): Promise<string> {
@@ -103,6 +115,7 @@ class SpotifyPlayerManager {
     player.addListener('player_state_changed', (playbackState) => {
       if (!playbackState) return
       this.emitPosition(playbackState.position)
+      this.emitPlaybackState(playbackState.paused)
     })
 
     return new Promise<string>((resolve, reject) => {
@@ -142,19 +155,73 @@ class SpotifyPlayerManager {
     })
   }
 
-  async activateAndStart(): Promise<void> {
+  async activateAndStart(sessionId: string): Promise<void> {
+    this.sessionId = sessionId
     const deviceId = await this.ensureReady()
     await this.player!.activateElement()
 
     const res = await fetch(apiUrl('/api/register-device'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ deviceId }),
+      body: JSON.stringify({ deviceId, sessionId, room: 'spotify' }),
     })
 
     if (!res.ok) {
       const data = (await res.json()) as { error?: string }
       throw new Error(data.error ?? 'Could not start playback')
+    }
+  }
+
+  getDeviceId(): string | null {
+    return this.deviceId
+  }
+
+  async syncPlayback(sessionId: string): Promise<void> {
+    await fetch(apiUrl('/api/sync-device'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId, room: 'spotify' }),
+    }).catch(() => {
+      // best-effort sync on track changes
+    })
+  }
+
+  private async unregisterFromServer(): Promise<void> {
+    if (!this.sessionId) return
+    const sessionId = this.sessionId
+    try {
+      await fetch(apiUrl('/api/unregister-device'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId, room: 'spotify' }),
+        keepalive: true,
+      })
+    } catch {
+      // ignore unregister errors on teardown
+    }
+    this.sessionId = null
+  }
+
+  async stop(): Promise<void> {
+    await this.unregisterFromServer()
+    try {
+      await this.player?.pause()
+      this.player?.disconnect()
+    } catch {
+      // ignore disconnect errors
+    }
+    this.player = null
+    this.deviceId = null
+    this.initPromise = null
+  }
+
+  async resumeIfPaused(): Promise<void> {
+    if (!this.player) return
+    try {
+      const state = await this.player.getCurrentState()
+      if (state?.paused) await this.player.resume()
+    } catch {
+      // ignore
     }
   }
 }

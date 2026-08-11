@@ -1,9 +1,19 @@
+import { useState } from 'react'
 import { useClock } from '../hooks/useClock'
 import { ScenePicker } from './ScenePicker'
 import { RequestPanel } from './RequestPanel'
+import { SyncIndicator } from './SyncIndicator'
+import { OnlinePanel } from './OnlinePanel'
+import { LeaderboardPanel } from './LeaderboardPanel'
+import { AvatarImage } from './Avatar'
+import { NicknameModal } from './NicknameModal'
 import { useRadio } from '../context/RadioProvider'
+import type { Room } from '../../shared/radio'
+import { roomLabel } from '../lib/room'
 
 interface TopBarProps {
+  room: Room
+  onLeaveRoom: () => void
   sceneId: string
   lowPowerMode: boolean
   onSceneChange: (id: string) => void
@@ -14,6 +24,8 @@ interface TopBarProps {
 }
 
 export function TopBar({
+  room,
+  onLeaveRoom,
   sceneId,
   lowPowerMode,
   onSceneChange,
@@ -23,17 +35,32 @@ export function TopBar({
   onToggleFullscreen,
 }: TopBarProps) {
   const time = useClock()
-  const { state, connected } = useRadio()
+  const { state, connected, playbackStatus, playerConnected, sessionId, nickname, avatarId, fetchLeaderboard, refreshIdentity } =
+    useRadio()
+  const [showNickname, setShowNickname] = useState(false)
 
   return (
-    <header className="absolute top-0 left-0 right-0 z-40 flex items-center justify-between px-6 py-5 text-white/90">
-      <div className="flex items-center gap-3">
-        <span className="text-sm font-medium tracking-wide tabular-nums">{time}</span>
+    <header className="absolute top-0 left-0 right-0 z-[70] flex items-center justify-between px-4 py-4 text-white/90 sm:px-6 sm:py-5">
+      <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+        <span className="hidden text-sm font-medium tracking-wide tabular-nums sm:inline">{time}</span>
+        <span className="hidden rounded-full bg-red-500/15 px-2 py-0.5 text-[9px] font-bold uppercase tracking-widest text-red-200 ring-1 ring-red-400/20 md:inline">
+          24/7
+        </span>
+        <span
+          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide sm:px-2.5 sm:py-1 ${
+            room === 'spotify' ? 'bg-emerald-500/15 text-emerald-200' : 'bg-red-500/15 text-red-200'
+          }`}
+        >
+          {roomLabel(room)}
+        </span>
+        {connected && (room === 'youtube' || playerConnected) && (
+          <SyncIndicator
+            connected={connected}
+            playbackStatus={playbackStatus === 'idle' ? 'playing' : playbackStatus}
+          />
+        )}
         {connected && (
-          <span className="flex items-center gap-1.5 text-xs text-white/50">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            {state.onlineCount} online
-          </span>
+          <OnlinePanel listeners={state.listeners} currentSessionId={sessionId} />
         )}
       </div>
 
@@ -44,7 +71,27 @@ export function TopBar({
         onLowPowerChange={onLowPowerChange}
       />
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2 sm:gap-3">
+        <button
+          type="button"
+          onClick={() => setShowNickname(true)}
+          title={`${nickname} — edit nickname`}
+          className="glass hidden items-center gap-2 rounded-full py-1 pl-1 pr-2.5 text-xs text-white/80 transition hover:bg-white/10 sm:flex"
+        >
+          <AvatarImage avatarId={avatarId} className="h-7 w-7 rounded-full object-cover ring-1 ring-white/20" />
+          <span className="max-w-[7rem] truncate sm:max-w-[9rem]">{nickname}</span>
+        </button>
+
+        <LeaderboardPanel room={room} sessionId={sessionId} fetchLeaderboard={fetchLeaderboard} />
+
+        <button
+          type="button"
+          onClick={() => void onLeaveRoom()}
+          className="glass rounded-full px-2.5 py-1.5 text-[11px] font-medium text-white/70 transition hover:bg-white/10 hover:text-white sm:px-3 sm:text-xs"
+        >
+          Switch room
+        </button>
+
         <RequestPanel />
 
         {isFullscreenSupported && (
@@ -59,6 +106,15 @@ export function TopBar({
           </button>
         )}
       </div>
+
+      {showNickname && (
+        <NicknameModal
+          onClose={() => {
+            setShowNickname(false)
+            refreshIdentity()
+          }}
+        />
+      )}
     </header>
   )
 }

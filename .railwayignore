@@ -1,0 +1,8 @@
+assets/
+dist/
+node_modules/
+.git/
+*.mp4
+*.jpg
+.env
+data/

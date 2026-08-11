@@ -15,6 +15,10 @@ dist-ssr
 .env
 .env.local
 
+# Deploy tooling
+.railway/
+.vercel/
+
 # Data
 data/
 
@@ -26,3 +30,4 @@ data/
 
 # TypeScript
 *.tsbuildinfo
+.vercel

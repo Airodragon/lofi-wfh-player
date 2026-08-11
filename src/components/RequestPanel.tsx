@@ -25,7 +25,9 @@ export function RequestPanel() {
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<SearchResult[]>([])
   const [loading, setLoading] = useState(false)
+  const [requestingUri, setRequestingUri] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<RequestFeedback | null>(null)
+  const [searchError, setSearchError] = useState<string | null>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const debounceRef = useRef<number | null>(null)
 
@@ -48,16 +50,20 @@ export function RequestPanel() {
   useEffect(() => {
     if (!query.trim()) {
       setResults([])
+      setSearchError(null)
       return
     }
     if (debounceRef.current) clearTimeout(debounceRef.current)
     debounceRef.current = window.setTimeout(async () => {
       setLoading(true)
+      setSearchError(null)
       try {
         const data = await search(query)
         setResults(data)
+        if (data.length === 0) setSearchError('No tracks found — try another search')
       } catch {
         setResults([])
+        setSearchError('Search failed — check your connection')
       } finally {
         setLoading(false)
       }
@@ -66,18 +72,23 @@ export function RequestPanel() {
 
   const handleRequest = async (uri: string) => {
     setFeedback(null)
-    const result = await requestTrack(uri)
-    if (result.ok) {
-      setFeedback({
-        variant: 'success',
-        title: 'Added to the queue',
-        detail: 'Plays after the current song · skip anytime to jump ahead',
-      })
-      setQuery('')
-      setResults([])
-      setTimeout(() => setOpen(false), 1400)
-    } else {
-      setFeedback(formatRequestError(result.error ?? 'Request failed'))
+    setRequestingUri(uri)
+    try {
+      const result = await requestTrack(uri)
+      if (result.ok) {
+        setFeedback({
+          variant: 'success',
+          title: 'Added to the queue',
+          detail: 'Plays after the current song · vote to skip when majority agrees',
+        })
+        setQuery('')
+        setResults([])
+        setTimeout(() => setOpen(false), 1400)
+      } else {
+        setFeedback(formatRequestError(result.error ?? 'Request failed'))
+      }
+    } finally {
+      setRequestingUri(null)
     }
   }
 
@@ -114,14 +125,18 @@ export function RequestPanel() {
           )}
 
           <div className="mt-3 max-h-52 overflow-y-auto">
-            {loading && <p className="text-xs text-white/40">Searching...</p>}
+            {loading && <p className="text-xs text-white/40">Searching…</p>}
+            {!loading && searchError && (
+              <p className="py-3 text-center text-xs text-white/45">{searchError}</p>
+            )}
             {!loading &&
               results.map((track) => (
                 <button
                   key={track.spotifyUri}
                   type="button"
                   onClick={() => handleRequest(track.spotifyUri)}
-                  className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition hover:bg-white/10"
+                  disabled={requestingUri !== null}
+                  className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition hover:bg-white/10 disabled:cursor-wait disabled:opacity-60"
                 >
                   {track.albumArt ? (
                     <img src={track.albumArt} alt="" className="h-10 w-10 rounded-md object-cover" />
@@ -132,6 +147,9 @@ export function RequestPanel() {
                     <p className="truncate text-sm text-white">{track.title}</p>
                     <p className="truncate text-xs text-white/50">{track.artist}</p>
                   </div>
+                  {requestingUri === track.spotifyUri && (
+                    <span className="text-xs text-white/40">Adding…</span>
+                  )}
                 </button>
               ))}
           </div>

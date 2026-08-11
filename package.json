@@ -3,6 +3,9 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
+  "engines": {
+    "node": "20.x"
+  },
   "scripts": {
     "dev": "npm run dev:kill && concurrently -n client,server -c cyan,magenta \"npm run dev:client\" \"npm run dev:server\"",
     "dev:kill": "lsof -ti:3001,5173 2>/dev/null | xargs kill -9 2>/dev/null || true",
@@ -10,6 +13,7 @@
     "dev:server": "tsx watch server/index.ts",
     "start": "tsx server/index.ts",
     "auth:spotify": "tsx scripts/spotify-auth.ts",
+    "deploy:railway": "bash scripts/deploy-railway.sh",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
   },
@@ -21,7 +25,8 @@
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "tsx": "^4.19.4",
-    "ws": "^8.18.2"
+    "ws": "^8.18.2",
+    "yt-search": "^2.13.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.8",

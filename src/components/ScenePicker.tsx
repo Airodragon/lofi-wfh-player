@@ -62,7 +62,7 @@ export function ScenePicker({
           <div className="mb-4 flex items-center justify-between gap-3">
             <div>
               <p className="text-sm font-semibold text-white">Background</p>
-              <p className="text-[11px] text-white/50">Video scenes with photo fallback</p>
+              <p className="text-[11px] text-white/50">Lo-fi videos & artistic stills</p>
             </div>
 
             <button
@@ -112,8 +112,13 @@ function SceneCard({
   lowPowerMode: boolean
   onSelect: () => void
 }) {
-  const previewUrl = lowPowerMode && scene.imageUrl ? scene.imageUrl : scene.videoUrl
-  const isVideo = !(lowPowerMode && scene.imageUrl)
+  const previewUrl =
+    scene.kind === 'image'
+      ? scene.imageUrl
+      : lowPowerMode && scene.imageUrl
+        ? scene.imageUrl
+        : scene.videoUrl
+  const isVideo = scene.kind === 'video' && !(lowPowerMode && scene.imageUrl)
 
   return (
     <button
@@ -124,7 +129,7 @@ function SceneCard({
       }`}
     >
       <div className="aspect-video w-full overflow-hidden bg-black/40">
-        {isVideo ? (
+        {isVideo && scene.videoUrl ? (
           <video
             src={scene.videoUrl}
             muted
@@ -133,15 +138,20 @@ function SceneCard({
             autoPlay
             className="h-full w-full object-cover"
           />
-        ) : (
+        ) : previewUrl ? (
           <img src={previewUrl} alt="" className="h-full w-full object-cover" draggable={false} />
-        )}
+        ) : null}
       </div>
       <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
       <p className="absolute bottom-2 left-2 right-2 truncate text-[11px] font-medium text-white">
         {scene.label}
       </p>
-      {lowPowerMode && scene.imageUrl && (
+      {scene.kind === 'image' && (
+        <span className="absolute right-2 top-2 rounded-full bg-violet-500/30 px-1.5 py-0.5 text-[9px] text-violet-100">
+          Art
+        </span>
+      )}
+      {lowPowerMode && scene.imageUrl && scene.kind === 'video' && (
         <span className="absolute right-2 top-2 rounded-full bg-amber-500/30 px-1.5 py-0.5 text-[9px] text-amber-100">
           Photo
         </span>

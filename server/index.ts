@@ -1,20 +1,32 @@
+import './polyfill.js'
 import express from 'express'
 import cors from 'cors'
 import { createServer } from 'http'
 import { WebSocketServer, WebSocket } from 'ws'
 import {
   getState,
+  getLeaderboardState,
   handleRequest,
   handleSearch,
   handleVote,
+  handleVoteSkip,
   initQueue,
   setBroadcast,
+  setSkipBroadcast,
   setOnlineCount,
-  skipTrack,
-  togglePause,
+  checkSkipThreshold,
+  ensureRoomLive,
 } from './queue.js'
 import { getAccessToken } from './spotify.js'
-import { registerDevice } from './playback.js'
+import { registerDevice, unregisterDevice, syncDeviceForSession, startPlaybackHandoffJanitor } from './playback.js'
+import { touchListener } from './devices.js'
+import {
+  registerPresence,
+  touchPresence,
+  removePresence,
+  startPresenceJanitor,
+} from './presence.js'
+import { isRoom, type Room, type SkipVoter } from '../shared/radio.js'
 
 const PORT = Number(process.env.PORT ?? 3001)
 const HOST = process.env.HOST ?? (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1')
@@ -36,24 +48,57 @@ app.use(
 )
 app.use(express.json())
 
-const clients = new Set<WebSocket>()
+const clientsByRoom = new Map<Room, Set<WebSocket>>([
+  ['spotify', new Set()],
+  ['youtube', new Set()],
+])
 
-function broadcastState() {
-  const state = getState()
+function parseRoom(value: unknown): Room {
+  if (value === undefined || value === null || value === '') {
+    throw new Error('Room required')
+  }
+  const room = String(value)
+  if (!isRoom(room)) throw new Error('Invalid room')
+  return room
+}
+
+function requireSpotifyRoom(room: Room): void {
+  if (room !== 'spotify') {
+    throw new Error('This endpoint is only for the Spotify room')
+  }
+}
+
+function broadcastRoom(room: Room) {
+  const clients = clientsByRoom.get(room)!
+  const state = getState(room)
   const payload = JSON.stringify({ type: 'state', data: state })
   for (const client of clients) {
     if (client.readyState === WebSocket.OPEN) client.send(payload)
   }
 }
 
-setBroadcast(broadcastState)
+function broadcastSkipNotice(room: Room, voters: SkipVoter[]) {
+  const clients = clientsByRoom.get(room)!
+  const payload = JSON.stringify({ type: 'skipped', data: { voters } })
+  for (const client of clients) {
+    if (client.readyState === WebSocket.OPEN) client.send(payload)
+  }
+}
+
+setBroadcast(broadcastRoom)
+setSkipBroadcast(broadcastSkipNotice)
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true })
 })
 
-app.get('/api/state', (_req, res) => {
-  res.json(getState())
+app.get('/api/state', (req, res) => {
+  try {
+    const room = parseRoom(req.query.room)
+    res.json(getState(room))
+  } catch {
+    res.status(400).json({ error: 'Invalid room' })
+  }
 })
 
 app.get('/api/token', async (_req, res) => {
@@ -67,12 +112,48 @@ app.get('/api/token', async (_req, res) => {
 
 app.post('/api/register-device', async (req, res) => {
   try {
-    const { deviceId } = req.body as { deviceId?: string }
-    if (!deviceId) return res.status(400).json({ error: 'deviceId required' })
-    await registerDevice(deviceId)
+    const room = parseRoom(req.body?.room)
+    requireSpotifyRoom(room)
+    const { deviceId, sessionId } = req.body as { deviceId?: string; sessionId?: string }
+    if (!deviceId || !sessionId) {
+      return res.status(400).json({ error: 'deviceId and sessionId required' })
+    }
+    const result = await registerDevice(deviceId, sessionId)
+    res.json({ ok: true, ...result })
+  } catch (err) {
+    res.status(err instanceof Error && err.message.includes('only for') ? 400 : 500).json({
+      error: err instanceof Error ? err.message : 'Registration failed',
+    })
+  }
+})
+
+app.post('/api/unregister-device', async (req, res) => {
+  try {
+    const room = parseRoom(req.body?.room)
+    requireSpotifyRoom(room)
+    const { sessionId } = req.body as { sessionId?: string }
+    if (!sessionId) return res.status(400).json({ error: 'sessionId required' })
+    await unregisterDevice(sessionId)
     res.json({ ok: true })
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Registration failed' })
+    res.status(err instanceof Error && err.message.includes('only for') ? 400 : 500).json({
+      error: err instanceof Error ? err.message : 'Unregister failed',
+    })
+  }
+})
+
+app.post('/api/sync-device', async (req, res) => {
+  try {
+    const room = parseRoom(req.body?.room)
+    requireSpotifyRoom(room)
+    const { sessionId } = req.body as { sessionId?: string }
+    if (!sessionId) return res.status(400).json({ error: 'sessionId required' })
+    const synced = await syncDeviceForSession(sessionId)
+    res.json({ ok: true, synced })
+  } catch (err) {
+    res.status(err instanceof Error && err.message.includes('only for') ? 400 : 500).json({
+      error: err instanceof Error ? err.message : 'Sync failed',
+    })
   }
 })
 
@@ -88,66 +169,173 @@ app.get('/api/search', async (req, res) => {
 
 app.post('/api/request', async (req, res) => {
   try {
-    const { spotifyUri, sessionId } = req.body as { spotifyUri?: string; sessionId?: string }
-    if (!spotifyUri || !sessionId) {
-      return res.status(400).json({ error: 'spotifyUri and sessionId required' })
+    const { spotifyUri, sessionId, room: roomRaw, nickname, avatarId } = req.body as {
+      spotifyUri?: string
+      sessionId?: string
+      room?: string
+      nickname?: string
+      avatarId?: string
     }
-    const result = await handleRequest(spotifyUri, sessionId)
+    if (!spotifyUri || !sessionId || !nickname || !avatarId) {
+      return res.status(400).json({ error: 'spotifyUri, sessionId, nickname, and avatarId required' })
+    }
+    const room = parseRoom(roomRaw)
+    const result = await handleRequest(room, spotifyUri, sessionId, nickname, avatarId)
     if (!result.ok) return res.status(429).json({ error: result.error })
     res.json(result)
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Request failed' })
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Request failed' })
   }
 })
 
 app.post('/api/vote', (req, res) => {
   try {
-    const { requestId, sessionId } = req.body as { requestId?: number; sessionId?: string }
-    if (!requestId || !sessionId) {
-      return res.status(400).json({ error: 'requestId and sessionId required' })
+    const { requestId, sessionId, room: roomRaw, nickname, avatarId } = req.body as {
+      requestId?: number
+      sessionId?: string
+      room?: string
+      nickname?: string
+      avatarId?: string
     }
-    const result = handleVote(requestId, sessionId)
+    if (!requestId || !sessionId || !nickname || !avatarId) {
+      return res.status(400).json({ error: 'requestId, sessionId, nickname, and avatarId required' })
+    }
+    const room = parseRoom(roomRaw)
+    const result = handleVote(room, requestId, sessionId, nickname, avatarId)
     if (!result.ok) return res.status(409).json({ error: result.error })
     res.json(result)
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Vote failed' })
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Vote failed' })
   }
 })
 
-app.post('/api/skip', async (_req, res) => {
+app.post('/api/vote-skip', async (req, res) => {
   try {
-    await skipTrack()
-    res.json({ ok: true })
+    const { sessionId, room: roomRaw, nickname, avatarId } = req.body as {
+      sessionId?: string
+      room?: string
+      nickname?: string
+      avatarId?: string
+    }
+    if (!sessionId || !nickname || !avatarId) {
+      return res.status(400).json({ error: 'sessionId, nickname, and avatarId required' })
+    }
+    const room = parseRoom(roomRaw)
+    const result = await handleVoteSkip(room, sessionId, nickname, avatarId)
+    if (!result.ok) return res.status(409).json({ error: result.error })
+    res.json(result)
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Skip failed' })
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Vote skip failed' })
   }
 })
 
-app.post('/api/toggle-play', async (_req, res) => {
+app.get('/api/leaderboard', (req, res) => {
   try {
-    const isPaused = await togglePause()
-    res.json({ paused: isPaused })
+    const room = parseRoom(req.query.room)
+    res.json(getLeaderboardState(room))
+  } catch {
+    res.status(400).json({ error: 'Invalid room' })
+  }
+})
+
+app.post('/api/ensure-live', async (req, res) => {
+  try {
+    const room = parseRoom(req.body?.room ?? req.query.room)
+    await ensureRoomLive(room)
+    res.json({ live: true, paused: false })
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Toggle failed' })
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Ensure live failed' })
+  }
+})
+
+app.post('/api/toggle-play', async (req, res) => {
+  try {
+    const room = parseRoom(req.body?.room ?? req.query.room)
+    await ensureRoomLive(room)
+    res.json({ live: true, paused: false })
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Toggle failed' })
   }
 })
 
 const wss = new WebSocketServer({ server, path: '/api/live' })
 
-wss.on('connection', (ws) => {
+interface LiveSocket extends WebSocket {
+  room?: Room
+  sessionId?: string
+}
+
+function handlePresenceMessage(room: Room, msg: {
+  type?: string
+  sessionId?: string
+  nickname?: string
+  avatarId?: string
+}) {
+  if (msg.type === 'presence' && msg.sessionId && msg.nickname && msg.avatarId) {
+    registerPresence(room, msg.sessionId, msg.nickname, msg.avatarId)
+    setOnlineCount(room, 0)
+    return
+  }
+  if (msg.type === 'heartbeat' && msg.sessionId) {
+    touchPresence(room, msg.sessionId)
+    if (room === 'spotify') touchListener(msg.sessionId)
+  }
+}
+
+wss.on('connection', (ws: LiveSocket, req) => {
+  const url = new URL(req.url ?? '', `http://${req.headers.host ?? 'localhost'}`)
+  let room: Room
+  try {
+    room = parseRoom(url.searchParams.get('room'))
+  } catch {
+    ws.close()
+    return
+  }
+
+  ws.room = room
+  ws.sessionId = url.searchParams.get('session') ?? undefined
+
+  const clients = clientsByRoom.get(room)!
   clients.add(ws)
-  setOnlineCount(clients.size)
-  ws.send(JSON.stringify({ type: 'state', data: getState() }))
+  setOnlineCount(room, 0)
+  ws.send(JSON.stringify({ type: 'state', data: getState(room) }))
+
+  ws.on('message', (raw) => {
+    try {
+      const msg = JSON.parse(String(raw)) as {
+        type?: string
+        sessionId?: string
+        nickname?: string
+        avatarId?: string
+      }
+      handlePresenceMessage(room, msg)
+    } catch {
+      // ignore malformed messages
+    }
+  })
 
   ws.on('close', () => {
     clients.delete(ws)
-    setOnlineCount(clients.size)
+    if (ws.sessionId) {
+      removePresence(room, ws.sessionId)
+      void checkSkipThreshold(room)
+    }
+    setOnlineCount(room, 0)
+
+    if (room === 'spotify' && ws.sessionId) {
+      void unregisterDevice(ws.sessionId)
+    }
   })
 })
 
 initQueue()
   .then(() => {
-    console.log('Radio queue ready')
+    startPlaybackHandoffJanitor()
+    startPresenceJanitor((room) => {
+      void checkSkipThreshold(room)
+      broadcastRoom(room)
+    })
+    console.log('Radio queue ready (spotify + youtube rooms)')
   })
   .catch((err) => {
     console.error('Queue init error:', err)

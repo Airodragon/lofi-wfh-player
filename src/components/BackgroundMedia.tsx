@@ -12,7 +12,7 @@ export function BackgroundMedia({ sceneId, lowPowerMode }: BackgroundMediaProps)
 
   useEffect(() => {
     const video = videoRef.current
-    if (!video || lowPowerMode) return
+    if (!video || lowPowerMode || !scene?.videoUrl) return
 
     video.muted = true
     video.defaultMuted = true
@@ -33,18 +33,19 @@ export function BackgroundMedia({ sceneId, lowPowerMode }: BackgroundMediaProps)
     return <div className="absolute inset-0 bg-[#0a0a0a]" />
   }
 
-  const showImage = lowPowerMode && scene.imageUrl
+  const showImage = scene.kind === 'image' || (lowPowerMode && scene.imageUrl)
+  const imageSrc = scene.imageUrl
 
   return (
     <div className="absolute inset-0 overflow-hidden bg-[#0a0a0a]">
-      {showImage ? (
+      {showImage && imageSrc ? (
         <img
-          src={scene.imageUrl!}
+          src={imageSrc}
           alt=""
           className="absolute inset-0 h-full w-full scale-105 object-cover"
           draggable={false}
         />
-      ) : (
+      ) : scene.videoUrl ? (
         <video
           ref={videoRef}
           key={scene.videoUrl}
@@ -57,11 +58,11 @@ export function BackgroundMedia({ sceneId, lowPowerMode }: BackgroundMediaProps)
           className="absolute inset-0 h-full w-full scale-105 object-cover"
           src={scene.videoUrl}
         />
-      )}
+      ) : null}
 
-      {/* Subtle overlay for UI readability */}
-      <div className="absolute inset-0 bg-black/20" />
-      <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_50%,rgba(0,0,0,0.45)_100%)]" />
+      <div className="absolute inset-0 bg-black/25" />
+      <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_45%,rgba(0,0,0,0.5)_100%)]" />
+      <div className="absolute inset-0 bg-gradient-to-t from-black/40 via-transparent to-black/20" />
     </div>
   )
 }
