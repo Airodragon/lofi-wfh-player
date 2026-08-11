@@ -137,14 +137,6 @@ function migrateSchema() {
     db.exec(`ALTER TABLE requests ADD COLUMN youtube_duration_ms INTEGER`)
   }
 
-  const skipVoteCols = db.prepare(`PRAGMA table_info(skip_votes)`).all() as { name: string }[]
-  if (!skipVoteCols.some((c) => c.name === 'nickname')) {
-    db.exec(`ALTER TABLE skip_votes ADD COLUMN nickname TEXT`)
-  }
-  if (!skipVoteCols.some((c) => c.name === 'avatar_id')) {
-    db.exec(`ALTER TABLE skip_votes ADD COLUMN avatar_id TEXT`)
-  }
-
   db.exec(`
     CREATE TABLE IF NOT EXISTS skip_votes (
       room TEXT NOT NULL,
@@ -174,6 +166,14 @@ function migrateSchema() {
       PRIMARY KEY (room, session_id)
     );
   `)
+
+  const skipVoteCols = db.prepare(`PRAGMA table_info(skip_votes)`).all() as { name: string }[]
+  if (!skipVoteCols.some((c) => c.name === 'nickname')) {
+    db.exec(`ALTER TABLE skip_votes ADD COLUMN nickname TEXT`)
+  }
+  if (!skipVoteCols.some((c) => c.name === 'avatar_id')) {
+    db.exec(`ALTER TABLE skip_votes ADD COLUMN avatar_id TEXT`)
+  }
 }
 
 migrateSchema()
