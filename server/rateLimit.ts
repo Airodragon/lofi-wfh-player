@@ -39,7 +39,7 @@ export function getClientIp(req: { headers: Record<string, string | string[] | u
 }
 
 export const RATE_LIMITS = {
-  sessionMint: { limit: 5, windowMs: 60 * 60 * 1000 },
+  sessionMint: { limit: 15, windowMs: 60 * 60 * 1000 },
   request: { limit: 3, windowMs: 60 * 60 * 1000 },
   skipVote: { limit: 5, windowMs: 60 * 60 * 1000 },
   queueVote: { limit: 30, windowMs: 60 * 60 * 1000 },

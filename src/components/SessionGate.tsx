@@ -55,12 +55,13 @@ interface SessionGateProps {
 export function SessionGate({ children }: SessionGateProps) {
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [checking, setChecking] = useState(true)
+  const [bootstrapping, setBootstrapping] = useState(true)
   const widgetRef = useRef<HTMLDivElement>(null)
   const widgetIdRef = useRef<string | null>(null)
 
   const completeSession = useCallback(async (turnstileToken: string) => {
     setError(null)
+    setBootstrapping(true)
     try {
       const session = await mintSession(turnstileToken)
       saveSession(session.sessionId, session.token, session.expiresAt)
@@ -70,6 +71,8 @@ export function SessionGate({ children }: SessionGateProps) {
       if (widgetIdRef.current && window.turnstile) {
         window.turnstile.reset(widgetIdRef.current)
       }
+    } finally {
+      setBootstrapping(false)
     }
   }, [])
 
@@ -82,17 +85,14 @@ export function SessionGate({ children }: SessionGateProps) {
         if (valid) {
           if (!cancelled) {
             setReady(true)
-            setChecking(false)
           }
           return
         }
         clearSession()
       }
 
-      setChecking(false)
-
+      if (!cancelled) setBootstrapping(true)
       if (!TURNSTILE_SITE_KEY) {
-        if (!cancelled) setChecking(true)
         await completeSession('dev-bypass')
         return
       }
@@ -131,16 +131,28 @@ export function SessionGate({ children }: SessionGateProps) {
 
   return (
     <div className="flex h-full w-full flex-col items-center justify-center gap-4 bg-[#0a0a0a] px-6 text-center">
-      {checking || !TURNSTILE_SITE_KEY ? (
+      {bootstrapping ? (
         <span className="text-sm text-white/70">Joining radio…</span>
-      ) : (
+      ) : TURNSTILE_SITE_KEY && !error ? (
         <>
           <p className="max-w-sm text-sm text-white/80">
             Verify you&apos;re human to join the radio. No account needed.
           </p>
           <div ref={widgetRef} className="min-h-[65px]" />
-          {error && <p className="max-w-sm text-sm text-red-400">{error}</p>}
         </>
+      ) : error ? (
+        <>
+          <p className="max-w-sm text-sm text-red-400">{error}</p>
+          <button
+            type="button"
+            className="glass rounded-full px-5 py-2 text-sm text-white/90 hover:bg-white/10"
+            onClick={() => window.location.reload()}
+          >
+            Try again
+          </button>
+        </>
+      ) : (
+        <span className="text-sm text-white/70">Joining radio…</span>
       )}
     </div>
   )
