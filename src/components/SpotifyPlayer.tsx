@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRadio } from '../context/RadioProvider'
 import { spotifyPlayerManager } from '../lib/spotify/playerManager'
-import { apiUrl } from '../lib/api'
 
 interface SpotifyPlayerProps {
   onSwitchRoom: () => void
@@ -19,51 +18,80 @@ function isConnectionError(message: string): boolean {
 }
 
 export function SpotifyPlayer({ onSwitchRoom }: SpotifyPlayerProps) {
-  const { sessionId, state, setPlayerConnected, setPlaybackStatus, updateLocalPosition } =
-    useRadio()
+  const {
+    sessionId,
+    state,
+    setPlayerConnected,
+    setPlaybackStatus,
+    registerResync,
+  } = useRadio()
   const [needsInteraction, setNeedsInteraction] = useState(true)
   const [playerError, setPlayerError] = useState<string | null>(null)
   const [isStarting, setIsStarting] = useState(false)
   const playbackKeyRef = useRef<string | null>(null)
+  const stateRef = useRef(state)
+  stateRef.current = state
 
   const playbackKey = state.nowPlaying
     ? `${state.nowPlaying.spotifyUri}:${state.startedAt ?? 0}`
     : null
 
-  const keepLive = () => {
-    void spotifyPlayerManager.resumeIfPaused()
-    void fetch(apiUrl('/api/ensure-live'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ room: 'spotify' }),
-    }).catch(() => {})
-  }
+  const getSyncTarget = useCallback(
+    () => ({
+      spotifyUri: stateRef.current.nowPlaying?.spotifyUri ?? null,
+      startedAt: stateRef.current.startedAt,
+      sessionId,
+      isActiveDevice: stateRef.current.activeSpotifySessionId === sessionId,
+    }),
+    [sessionId],
+  )
+
+  const resyncActiveDevice = useCallback(() => {
+    const target = getSyncTarget()
+    if (!target.isActiveDevice) return
+    void spotifyPlayerManager.syncToServer(target)
+  }, [getSyncTarget])
 
   useEffect(() => {
-    const unsubPosition = spotifyPlayerManager.onPosition((positionMs) => {
-      updateLocalPosition(positionMs)
-    })
-
     const unsubPlayback = spotifyPlayerManager.onPlaybackState((paused) => {
-      if (paused) keepLive()
-      setPlaybackStatus('playing')
+      setPlaybackStatus(paused ? 'buffering' : 'playing')
     })
 
     return () => {
-      unsubPosition()
       unsubPlayback()
+      spotifyPlayerManager.stopSyncLoop()
       void spotifyPlayerManager.stop()
       setPlayerConnected(false)
     }
-  }, [setPlayerConnected, setPlaybackStatus, updateLocalPosition])
+  }, [setPlayerConnected, setPlaybackStatus])
+
+  useEffect(() => {
+    if (needsInteraction) return
+
+    spotifyPlayerManager.startSyncLoop(getSyncTarget)
+    return () => spotifyPlayerManager.stopSyncLoop()
+  }, [needsInteraction, sessionId, getSyncTarget])
+
+  useEffect(() => registerResync(resyncActiveDevice), [registerResync, resyncActiveDevice])
 
   useEffect(() => {
     if (needsInteraction || !playbackKey || playbackKey === playbackKeyRef.current) return
     playbackKeyRef.current = playbackKey
-    if (state.activeSpotifySessionId === sessionId) {
-      void spotifyPlayerManager.syncPlayback(sessionId)
-    }
-  }, [needsInteraction, playbackKey, sessionId, state.activeSpotifySessionId])
+
+    if (state.activeSpotifySessionId !== sessionId) return
+
+    setPlaybackStatus('loading')
+    void spotifyPlayerManager.syncToServer(getSyncTarget()).finally(() => {
+      setPlaybackStatus('playing')
+    })
+  }, [
+    needsInteraction,
+    playbackKey,
+    sessionId,
+    state.activeSpotifySessionId,
+    getSyncTarget,
+    setPlaybackStatus,
+  ])
 
   const startListening = async () => {
     setIsStarting(true)
@@ -74,7 +102,7 @@ export function SpotifyPlayer({ onSwitchRoom }: SpotifyPlayerProps) {
       setPlayerConnected(true)
       setNeedsInteraction(false)
       setPlaybackStatus('playing')
-      keepLive()
+      await spotifyPlayerManager.syncToServer(getSyncTarget())
     } catch (err) {
       setPlayerError(err instanceof Error ? err.message : 'Tap again to enable audio')
       setPlaybackStatus('error')

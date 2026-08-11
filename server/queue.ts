@@ -23,7 +23,7 @@ import {
   type RequestRow,
 } from './db.js'
 import { getNextSpotifyAutopilotTrack, isSpotifyConfigured, loadPlaylistTracks, searchTracks } from './spotify.js'
-import { playUriOnDevice, ensureDevicePlaying } from './playback.js'
+import { startTrackOnDevice, ensureDevicePlaying, enableAutopilotShuffleOnce } from './playback.js'
 import { getActiveSessionId } from './devices.js'
 import { fetchVideoMetadata, findYoutubeVideo } from './youtube.js'
 import { getDefaultYoutubeTrack, initDefaultYoutubeTrack, isDefaultYoutubeUri } from './youtubeDefault.js'
@@ -222,7 +222,8 @@ async function playTrack(
   if (requestId) markRequestPlayed(requestId)
 
   if (room === 'spotify') {
-    await playUriOnDevice(track.spotifyUri, 0, { shuffle: autopilot })
+    await startTrackOnDevice(track.spotifyUri, 0)
+    if (autopilot) await enableAutopilotShuffleOnce()
   }
 
   broadcastState(room)
@@ -352,7 +353,7 @@ async function initRoom(room: Room) {
   if (room === 'spotify') {
     setInterval(() => {
       ensureRoomLive(room).catch((err) => console.warn('Spotify keep-alive:', err))
-    }, 30_000)
+    }, 60_000)
   }
 }
 

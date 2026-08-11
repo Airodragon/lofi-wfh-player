@@ -253,18 +253,6 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
       const current = stateRef.current
       const max = current.nowPlaying?.durationMs ?? 0
       const serverPos = computeExpectedPosition(current)
-
-      // YouTube room: everyone sees the same server clock.
-      // Spotify room: active listener's SDK position when available.
-      if (room === 'spotify') {
-        const player = playerPositionRef.current
-        if (player && Date.now() - player.at < 5000) {
-          const pos = player.ms + (Date.now() - player.at)
-          setLocalPosition(Math.min(pos, max))
-          return
-        }
-      }
-
       setLocalPosition(Math.min(serverPos, max))
     }
 

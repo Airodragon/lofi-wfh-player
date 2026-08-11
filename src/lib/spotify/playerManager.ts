@@ -1,6 +1,10 @@
 import type { SpotifyPlayer as SpotifyWebPlayer } from './types'
 import { apiUrl } from '../api'
 
+const SYNC_INTERVAL_MS = 8_000
+const DRIFT_THRESHOLD_MS = 3_000
+const PAUSE_RESUME_DELAY_MS = 2_000
+
 function loadSpotifySdk(): Promise<void> {
   return new Promise((resolve, reject) => {
     if (window.Spotify?.Player) {
@@ -43,29 +47,28 @@ function loadSpotifySdk(): Promise<void> {
   })
 }
 
-type PositionListener = (positionMs: number) => void
 type PlaybackStateListener = (paused: boolean) => void
+
+export interface ServerSyncTarget {
+  spotifyUri: string | null
+  startedAt: number | null
+  sessionId: string
+  isActiveDevice: boolean
+}
 
 class SpotifyPlayerManager {
   private player: SpotifyWebPlayer | null = null
   private deviceId: string | null = null
   private sessionId: string | null = null
   private initPromise: Promise<string> | null = null
-  private positionListeners = new Set<PositionListener>()
   private playbackStateListeners = new Set<PlaybackStateListener>()
-
-  onPosition(listener: PositionListener): () => void {
-    this.positionListeners.add(listener)
-    return () => this.positionListeners.delete(listener)
-  }
+  private syncIntervalId: number | null = null
+  private getSyncTarget: (() => ServerSyncTarget) | null = null
+  private pausedSince: number | null = null
 
   onPlaybackState(listener: PlaybackStateListener): () => void {
     this.playbackStateListeners.add(listener)
     return () => this.playbackStateListeners.delete(listener)
-  }
-
-  private emitPosition(positionMs: number) {
-    for (const listener of this.positionListeners) listener(positionMs)
   }
 
   private emitPlaybackState(paused: boolean) {
@@ -114,7 +117,6 @@ class SpotifyPlayerManager {
 
     player.addListener('player_state_changed', (playbackState) => {
       if (!playbackState) return
-      this.emitPosition(playbackState.position)
       this.emitPlaybackState(playbackState.paused)
     })
 
@@ -186,6 +188,75 @@ class SpotifyPlayerManager {
     })
   }
 
+  async syncToServer(target: ServerSyncTarget): Promise<void> {
+    if (!target.isActiveDevice || !target.spotifyUri || !target.startedAt) return
+    if (!this.player) return
+
+    let state
+    try {
+      state = await this.player.getCurrentState()
+    } catch {
+      return
+    }
+
+    const serverPos = Math.max(0, Date.now() - target.startedAt)
+    const currentUri = state?.track_window?.current_track?.uri
+
+    if (currentUri && currentUri !== target.spotifyUri) {
+      this.pausedSince = null
+      await this.syncPlayback(target.sessionId)
+      return
+    }
+
+    if (state?.paused) {
+      if (!this.pausedSince) {
+        this.pausedSince = Date.now()
+        return
+      }
+      if (Date.now() - this.pausedSince >= PAUSE_RESUME_DELAY_MS) {
+        try {
+          await this.player.resume()
+        } catch {
+          // ignore resume errors
+        }
+        this.pausedSince = null
+      }
+      return
+    }
+
+    this.pausedSince = null
+
+    if (state && Math.abs(state.position - serverPos) > DRIFT_THRESHOLD_MS) {
+      try {
+        await this.player.seek(serverPos)
+      } catch {
+        // ignore seek errors
+      }
+    }
+  }
+
+  startSyncLoop(getTarget: () => ServerSyncTarget): void {
+    this.stopSyncLoop()
+    this.getSyncTarget = getTarget
+
+    const tick = () => {
+      if (!this.getSyncTarget) return
+      void this.syncToServer(this.getSyncTarget())
+    }
+
+    tick()
+    this.syncIntervalId = window.setInterval(tick, SYNC_INTERVAL_MS)
+  }
+
+  stopSyncLoop(): void {
+    if (this.syncIntervalId !== null) {
+      window.clearInterval(this.syncIntervalId)
+      this.syncIntervalId = null
+    }
+    this.getSyncTarget = null
+    this.pausedSince = null
+  }
+
   private async unregisterFromServer(): Promise<void> {
     if (!this.sessionId) return
     const sessionId = this.sessionId
@@ -203,6 +274,7 @@ class SpotifyPlayerManager {
   }
 
   async stop(): Promise<void> {
+    this.stopSyncLoop()
     await this.unregisterFromServer()
     try {
       await this.player?.pause()
@@ -213,16 +285,6 @@ class SpotifyPlayerManager {
     this.player = null
     this.deviceId = null
     this.initPromise = null
-  }
-
-  async resumeIfPaused(): Promise<void> {
-    if (!this.player) return
-    try {
-      const state = await this.player.getCurrentState()
-      if (state?.paused) await this.player.resume()
-    } catch {
-      // ignore
-    }
   }
 }
 
