@@ -33,10 +33,10 @@ import {
   attachClientIp,
   requireSession,
   requireLiveSession,
-  rateLimit,
-  checkActionRateLimit,
+  rateLimitIp,
+  rateLimitSession,
 } from './middleware.js'
-import { getClientIp, trackWsConnection, untrackWsConnection } from './rateLimit.js'
+import { getClientIp } from './rateLimit.js'
 import { sanitizeNickname, validateAvatarId, validateNickname } from './validate.js'
 
 const PORT = Number(process.env.PORT ?? 3001)
@@ -124,7 +124,7 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true })
 })
 
-app.post('/api/session', rateLimit('sessionMint'), async (req, res) => {
+app.post('/api/session', rateLimitIp('sessionMint'), async (req, res) => {
   try {
     const { turnstileToken } = req.body as { turnstileToken?: string }
     const ip = req.clientIp ?? getClientIp(req)
@@ -166,7 +166,7 @@ app.get('/api/presence', (req, res) => {
   }
 })
 
-app.get('/api/token', requireSession, rateLimit('spotifyToken'), (req, res, next) => {
+app.get('/api/token', requireSession, rateLimitSession('spotifyToken'), (req, res, next) => {
   try {
     requireSpotifyRoom(parseRoom(req.query.room ?? 'spotify'))
     next()
@@ -240,7 +240,7 @@ app.post('/api/sync-device', requireSession, async (req, res) => {
   }
 })
 
-app.get('/api/search', requireSession, rateLimit('search'), async (req, res) => {
+app.get('/api/search', requireSession, rateLimitSession('search'), async (req, res) => {
   try {
     const q = String(req.query.q ?? '')
     const results = await handleSearch(q)
@@ -268,11 +268,6 @@ app.post('/api/request', requireSession, async (req, res) => {
 
     const room = parseRoom(roomRaw)
     requireLiveSession(room)(req, res, async () => {
-      const ipLimit = checkActionRateLimit(req, 'request')
-      if (!ipLimit.ok) {
-        if (ipLimit.retryAfterSec) res.setHeader('Retry-After', String(ipLimit.retryAfterSec))
-        return res.status(429).json({ error: `Rate limit exceeded — try again in ${ipLimit.retryAfterSec}s` })
-      }
       const result = await handleRequest(
         room,
         spotifyUri,
@@ -306,11 +301,6 @@ app.post('/api/vote', requireSession, async (req, res) => {
 
     const room = parseRoom(roomRaw)
     requireLiveSession(room)(req, res, () => {
-      const ipLimit = checkActionRateLimit(req, 'queueVote')
-      if (!ipLimit.ok) {
-        if (ipLimit.retryAfterSec) res.setHeader('Retry-After', String(ipLimit.retryAfterSec))
-        return res.status(429).json({ error: `Rate limit exceeded — try again in ${ipLimit.retryAfterSec}s` })
-      }
       const result = handleVote(room, requestId, sessionId, sanitizeNickname(nickname), avatarId)
       if (!result.ok) return res.status(409).json({ error: result.error })
       res.json(result)
@@ -337,11 +327,6 @@ app.post('/api/vote-skip', requireSession, async (req, res) => {
 
     const room = parseRoom(roomRaw)
     requireLiveSession(room)(req, res, async () => {
-      const ipLimit = checkActionRateLimit(req, 'skipVote')
-      if (!ipLimit.ok) {
-        if (ipLimit.retryAfterSec) res.setHeader('Retry-After', String(ipLimit.retryAfterSec))
-        return res.status(429).json({ error: `Rate limit exceeded — try again in ${ipLimit.retryAfterSec}s` })
-      }
       const result = await handleVoteSkip(room, sessionId, sanitizeNickname(nickname), avatarId)
       if (!result.ok) {
         const status = result.error?.includes('Listen for') ? 403 : 409
@@ -369,7 +354,6 @@ interface LiveSocket extends WebSocket {
   room?: Room
   sessionId?: string
   authenticated?: boolean
-  clientIp?: string
 }
 
 const PRESENCE_GRACE_MS = 8_000
@@ -475,14 +459,7 @@ wss.on('connection', (ws: LiveSocket, req) => {
     return
   }
 
-  const clientIp = getClientIp({ headers: req.headers as Record<string, string | string[] | undefined>, socket: req.socket })
-  if (!trackWsConnection(clientIp)) {
-    ws.close(4008, 'Too many connections')
-    return
-  }
-
   ws.room = room
-  ws.clientIp = clientIp
   ws.authenticated = false
 
   const clients = clientsByRoom.get(room)!
@@ -511,7 +488,6 @@ wss.on('connection', (ws: LiveSocket, req) => {
   ws.on('close', () => {
     clearTimeout(authTimer)
     clients.delete(ws)
-    if (ws.clientIp) untrackWsConnection(ws.clientIp)
 
     if (!ws.authenticated || !ws.sessionId) return
 

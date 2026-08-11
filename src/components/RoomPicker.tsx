@@ -12,15 +12,15 @@ export function RoomPicker({ onSelect }: RoomPickerProps) {
   }
 
   return (
-    <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-[#070708] px-4">
+    <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-[#070708] px-4 py-6 safe-bottom safe-top">
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top,rgba(120,90,255,0.14),transparent_55%),radial-gradient(circle_at_bottom,rgba(255,120,80,0.07),transparent_50%)]" />
 
       <div className="relative z-10 w-full max-w-3xl">
-        <div className="mb-10 text-center">
+        <div className="mb-8 text-center sm:mb-10">
           <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.25em] text-white/35">
             Always on · Shared radio
           </p>
-          <h1 className="text-3xl font-semibold tracking-tight text-white sm:text-4xl">Lo-Fi WFH</h1>
+          <h1 className="text-2xl font-semibold tracking-tight text-white sm:text-4xl">Lo-Fi WFH</h1>
           <p className="mt-3 text-sm text-white/45">
             Join a live room — same queue, same beat, 24 hours a day
           </p>
@@ -30,7 +30,7 @@ export function RoomPicker({ onSelect }: RoomPickerProps) {
           <button
             type="button"
             onClick={() => choose('spotify')}
-            className="glass-strong group rounded-3xl p-6 text-left transition hover:scale-[1.01] hover:bg-white/10"
+            className="glass-strong group touch-target rounded-3xl p-5 text-left transition active:scale-[0.99] hover:scale-[1.01] hover:bg-white/10 sm:p-6"
           >
             <div className="mb-4 flex items-center gap-3">
               <span className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-300">
@@ -54,7 +54,7 @@ export function RoomPicker({ onSelect }: RoomPickerProps) {
           <button
             type="button"
             onClick={() => choose('youtube')}
-            className="glass-strong group rounded-3xl p-6 text-left transition hover:scale-[1.01] hover:bg-white/10"
+            className="glass-strong group touch-target rounded-3xl p-5 text-left transition active:scale-[0.99] hover:scale-[1.01] hover:bg-white/10 sm:p-6"
           >
             <div className="mb-4 flex items-center gap-3">
               <span className="flex h-10 w-10 items-center justify-center rounded-full bg-red-500/15 text-red-300">

@@ -130,7 +130,7 @@ export function SessionGate({ children }: SessionGateProps) {
   if (ready) return <>{children}</>
 
   return (
-    <div className="flex h-full w-full flex-col items-center justify-center gap-4 bg-[#0a0a0a] px-6 text-center">
+    <div className="flex h-full w-full flex-col items-center justify-center gap-4 bg-[#0a0a0a] px-6 py-8 text-center safe-top safe-bottom">
       {bootstrapping ? (
         <span className="text-sm text-white/70">Joining radio…</span>
       ) : TURNSTILE_SITE_KEY && !error ? (

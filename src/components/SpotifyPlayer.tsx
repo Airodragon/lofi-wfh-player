@@ -128,7 +128,7 @@ export function SpotifyPlayer({ onSwitchRoom }: SpotifyPlayerProps) {
     const vpnHint = isConnectionError(playerError)
 
     return (
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 top-14 z-50 flex items-center justify-center bg-black/25 px-4">
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 top-[calc(3.5rem+env(safe-area-inset-top))] z-50 flex items-center justify-center bg-black/25 px-4 pb-[env(safe-area-inset-bottom)]">
         <div className="glass-strong pointer-events-auto w-full max-w-md rounded-2xl p-6 text-center shadow-2xl">
           <p className="text-base font-semibold text-white">Spotify couldn&apos;t connect</p>
           <p className="mt-2 text-sm text-white/55">
@@ -173,7 +173,7 @@ export function SpotifyPlayer({ onSwitchRoom }: SpotifyPlayerProps) {
       type="button"
       onClick={() => void startListening()}
       disabled={isStarting}
-      className="absolute inset-x-0 bottom-0 top-14 z-50 flex items-center justify-center bg-black/15 transition hover:bg-black/25 disabled:cursor-wait"
+      className="absolute inset-x-0 bottom-0 top-[calc(3.5rem+env(safe-area-inset-top))] z-50 flex items-center justify-center bg-black/15 transition hover:bg-black/25 active:bg-black/30 disabled:cursor-wait"
     >
       <span className="glass rounded-full px-6 py-3 text-sm font-medium text-white">
         {isStarting ? 'Connecting to Spotify…' : 'Tap to join the live stream'}

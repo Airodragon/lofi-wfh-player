@@ -31,17 +31,19 @@ export function QueuePanel() {
   }
 
   return (
-    <div className="absolute bottom-28 right-4 z-30 sm:bottom-32 sm:right-6">
+    <div className="absolute bottom-[calc(5.5rem+env(safe-area-inset-bottom))] right-3 z-30 sm:bottom-32 sm:right-6">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="glass mb-2 ml-auto flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-medium text-white/80 transition hover:bg-white/10"
+        className="touch-target glass mb-2 ml-auto flex min-h-[44px] items-center gap-2 rounded-full px-3 py-2 text-xs font-medium text-white/80 transition hover:bg-white/10 active:bg-white/15"
       >
         Queue ({state.queue.length})
       </button>
 
       {open && (
-        <div className="glass-strong w-[min(90vw,320px)] rounded-2xl p-3 shadow-2xl">
+        <>
+          <div className="fixed inset-0 z-40 bg-black/40 sm:hidden" aria-hidden onClick={() => setOpen(false)} />
+          <div className="glass-strong fixed inset-x-3 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-50 max-h-[min(50vh,320px)] overflow-hidden rounded-2xl p-3 shadow-2xl sm:absolute sm:inset-x-auto sm:bottom-auto sm:right-0 sm:max-h-none sm:w-[min(90vw,320px)]">
           <p className="mb-2 text-xs font-semibold text-white/80">Up next · vote to bump</p>
 
           {state.queue.length === 0 ? (
@@ -54,7 +56,7 @@ export function QueuePanel() {
                 <InlineFeedback variant={feedback.variant} title={feedback.title} detail={feedback.detail} />
               )}
 
-              <div className={`max-h-48 space-y-1 overflow-y-auto ${feedback ? 'mt-2' : ''}`}>
+              <div className={`max-h-[min(36vh,192px)] space-y-1 overflow-y-auto sm:max-h-48 ${feedback ? 'mt-2' : ''}`}>
                 {state.queue.map((item, i) => (
                   <div
                     key={item.id}
@@ -82,7 +84,7 @@ export function QueuePanel() {
                     <button
                       type="button"
                       onClick={() => handleVote(item.id)}
-                      className="flex items-center gap-1 rounded-full bg-white/10 px-2 py-1 text-[10px] text-white/80 transition hover:bg-white/20"
+                      className="touch-target flex min-h-[36px] min-w-[44px] items-center justify-center gap-1 rounded-full bg-white/10 px-2.5 py-1.5 text-[10px] text-white/80 transition hover:bg-white/20 active:bg-white/25"
                       aria-label={`Vote for ${item.title}`}
                     >
                       ▲ {item.votes}
@@ -92,7 +94,8 @@ export function QueuePanel() {
               </div>
             </>
           )}
-        </div>
+          </div>
+        </>
       )}
     </div>
   )

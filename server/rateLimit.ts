@@ -38,27 +38,29 @@ export function getClientIp(req: { headers: Record<string, string | string[] | u
   return req.socket.remoteAddress ?? 'unknown'
 }
 
-export const RATE_LIMITS = {
+/** IP-only limits — used for unauthenticated entry points (session mint). */
+export const IP_RATE_LIMITS = {
   sessionMint: { limit: 15, windowMs: 60 * 60 * 1000 },
-  request: { limit: 3, windowMs: 60 * 60 * 1000 },
-  skipVote: { limit: 5, windowMs: 60 * 60 * 1000 },
-  queueVote: { limit: 30, windowMs: 60 * 60 * 1000 },
-  search: { limit: 20, windowMs: 60 * 1000 },
+} as const
+
+/** Session-based limits — each listener has their own bucket (shared WiFi safe). */
+export const SESSION_RATE_LIMITS = {
+  search: { limit: 30, windowMs: 60 * 1000 },
   spotifyToken: { limit: 10, windowMs: 60 * 60 * 1000 },
 } as const
 
-const wsConnectionsByIp = new Map<string, number>()
-const MAX_WS_PER_IP = 5
-
-export function trackWsConnection(ip: string): boolean {
-  const count = wsConnectionsByIp.get(ip) ?? 0
-  if (count >= MAX_WS_PER_IP) return false
-  wsConnectionsByIp.set(ip, count + 1)
-  return true
+export function checkIpRateLimit(
+  ip: string,
+  action: keyof typeof IP_RATE_LIMITS,
+): RateLimitResult {
+  const { limit, windowMs } = IP_RATE_LIMITS[action]
+  return checkRateLimit(`ip:${action}:${ip}`, limit, windowMs)
 }
 
-export function untrackWsConnection(ip: string): void {
-  const count = wsConnectionsByIp.get(ip) ?? 0
-  if (count <= 1) wsConnectionsByIp.delete(ip)
-  else wsConnectionsByIp.set(ip, count - 1)
+export function checkSessionRateLimit(
+  sessionId: string,
+  action: keyof typeof SESSION_RATE_LIMITS,
+): RateLimitResult {
+  const { limit, windowMs } = SESSION_RATE_LIMITS[action]
+  return checkRateLimit(`session:${action}:${sessionId}`, limit, windowMs)
 }

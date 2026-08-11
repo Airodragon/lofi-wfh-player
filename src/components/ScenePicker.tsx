@@ -47,7 +47,7 @@ export function ScenePicker({
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-haspopup="dialog"
-        className="glass flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-medium text-white/80 transition hover:bg-white/10 hover:text-white"
+        className="glass touch-target flex items-center gap-2 rounded-full px-3 py-2 text-xs font-medium text-white/80 transition hover:bg-white/10 hover:text-white sm:py-1.5"
       >
         <SceneIcon />
         <span className="hidden sm:inline">{current?.label ?? 'Scene'}</span>

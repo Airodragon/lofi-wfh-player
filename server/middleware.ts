@@ -1,6 +1,13 @@
 import type { Request, Response, NextFunction } from 'express'
 import { extractBearerToken, verifyToken } from './session.js'
-import { checkRateLimit, getClientIp, RATE_LIMITS, type RateLimitResult } from './rateLimit.js'
+import {
+  checkIpRateLimit,
+  checkSessionRateLimit,
+  getClientIp,
+  IP_RATE_LIMITS,
+  SESSION_RATE_LIMITS,
+  type RateLimitResult,
+} from './rateLimit.js'
 import type { Room } from '../shared/radio.js'
 import { isSessionLive } from './presence.js'
 
@@ -48,34 +55,46 @@ export function requireLiveSession(room: Room) {
   }
 }
 
-function applyRateLimit(
-  req: Request,
-  res: Response,
-  next: NextFunction,
-  action: keyof typeof RATE_LIMITS,
-): void {
-  const ip = req.clientIp ?? getClientIp(req)
-  const { limit, windowMs } = RATE_LIMITS[action]
-  const result = checkRateLimit(`${action}:${ip}`, limit, windowMs)
-  if (!result.ok) {
-    if (result.retryAfterSec) res.setHeader('Retry-After', String(result.retryAfterSec))
-    res.status(429).json({ error: `Rate limit exceeded — try again in ${result.retryAfterSec}s` })
-    return
-  }
-  next()
+function sendRateLimitResponse(res: Response, result: RateLimitResult): void {
+  if (result.retryAfterSec) res.setHeader('Retry-After', String(result.retryAfterSec))
+  res.status(429).json({ error: `Rate limit exceeded — try again in ${result.retryAfterSec}s` })
 }
 
-export function rateLimit(action: keyof typeof RATE_LIMITS) {
+/** IP rate limit — session creation only. */
+export function rateLimitIp(action: keyof typeof IP_RATE_LIMITS) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    applyRateLimit(req, res, next, action)
+    const ip = req.clientIp ?? getClientIp(req)
+    const result = checkIpRateLimit(ip, action)
+    if (!result.ok) {
+      sendRateLimitResponse(res, result)
+      return
+    }
+    next()
   }
 }
 
-export function checkActionRateLimit(
+/** Session rate limit — authenticated actions (WiFi-safe). */
+export function rateLimitSession(action: keyof typeof SESSION_RATE_LIMITS) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const sessionId = req.sessionId
+    if (!sessionId) {
+      res.status(401).json({ error: 'Authentication required' })
+      return
+    }
+    const result = checkSessionRateLimit(sessionId, action)
+    if (!result.ok) {
+      sendRateLimitResponse(res, result)
+      return
+    }
+    next()
+  }
+}
+
+export function checkSessionActionRateLimit(
   req: Request,
-  action: keyof typeof RATE_LIMITS,
+  action: keyof typeof SESSION_RATE_LIMITS,
 ): RateLimitResult {
-  const ip = req.clientIp ?? getClientIp(req)
-  const { limit, windowMs } = RATE_LIMITS[action]
-  return checkRateLimit(`${action}:${ip}`, limit, windowMs)
+  const sessionId = req.sessionId
+  if (!sessionId) return { ok: false, retryAfterSec: 60 }
+  return checkSessionRateLimit(sessionId, action)
 }
