@@ -25,7 +25,7 @@ import {
 import { getNextSpotifyAutopilotTrack, isSpotifyConfigured, loadPlaylistTracks, searchTracks } from './spotify.js'
 import { playUriOnDevice, ensureDevicePlaying } from './playback.js'
 import { getActiveSessionId } from './devices.js'
-import { findYoutubeVideo } from './youtube.js'
+import { fetchVideoMetadata, findYoutubeVideo } from './youtube.js'
 import { getDefaultYoutubeTrack, initDefaultYoutubeTrack } from './youtubeDefault.js'
 import { getListenerCount, getListeners } from './presence.js'
 
@@ -68,14 +68,19 @@ function trackKey(room: Room): string | null {
   return `${playback.spotify_uri}:${playback.started_at}`
 }
 
-function rowToQueueItem(row: RequestRow): QueueItem {
+function rowToQueueItem(row: RequestRow, room: Room): QueueItem {
+  const durationMs =
+    room === 'youtube' && row.youtube_duration_ms && row.youtube_duration_ms > 0
+      ? row.youtube_duration_ms
+      : row.duration_ms
+
   return {
     id: row.id,
     spotifyUri: row.spotify_uri,
     title: row.title,
     artist: row.artist,
     albumArt: row.album_art,
-    durationMs: row.duration_ms,
+    durationMs,
     youtubeVideoId: row.youtube_video_id,
     votes: row.votes,
     requesterNickname: row.requester_nickname,
@@ -91,7 +96,7 @@ function playbackToTrack(room: Room) {
     title: p.title,
     artist: p.artist ?? '',
     albumArt: p.album_art,
-    durationMs: p.duration_ms ?? 180_000,
+    durationMs: effectiveDurationMs(room) ?? p.duration_ms ?? 180_000,
     youtubeVideoId: p.youtube_video_id,
   }
 }
@@ -121,7 +126,7 @@ export function getState(room: Room): RadioState {
     startedAt: getPlayback(room).started_at,
     positionMs: computePositionMs(room),
     paused: false,
-    queue: getPendingRequests(room).map(rowToQueueItem),
+    queue: getPendingRequests(room).map((row) => rowToQueueItem(row, room)),
     onlineCount,
     listeners: getListeners(room),
     skipVoteCount,
@@ -182,7 +187,7 @@ async function playTrack(
   let youtubeDurationMs = track.youtubeDurationMs ?? null
 
   if (room === 'youtube' && !youtubeVideoId) {
-    const match = await findYoutubeVideo(track.title, track.artist)
+    const match = await findYoutubeVideo(track.title, track.artist, track.durationMs)
     youtubeVideoId = match?.videoId ?? null
     youtubeDurationMs = match?.durationMs ?? null
   }
@@ -275,20 +280,48 @@ async function initRoom(room: Room) {
 
   if (!current.spotify_uri) {
     await advanceTrack(room)
-  } else if (room === 'youtube' && !current.youtube_video_id && current.title) {
-    const match = await findYoutubeVideo(current.title, current.artist ?? '')
-    savePlayback(room, {
-      spotify_uri: current.spotify_uri,
-      title: current.title,
-      artist: current.artist,
-      album_art: current.album_art,
-      duration_ms: current.duration_ms,
-      youtube_video_id: match?.videoId ?? null,
-      youtube_duration_ms: match?.durationMs ?? null,
-      started_at: current.started_at ?? Date.now(),
-      paused: 0,
-      paused_at: null,
-    })
+  } else if (room === 'youtube' && current.title) {
+    const spotifyMs = current.duration_ms ?? 0
+    let youtubeVideoId = current.youtube_video_id
+    let youtubeDurationMs = current.youtube_duration_ms
+
+    const missingVideo = !youtubeVideoId
+    const missingDuration = !youtubeDurationMs || youtubeDurationMs <= 0
+    const durationMismatch =
+      !!youtubeVideoId &&
+      spotifyMs > 0 &&
+      !!youtubeDurationMs &&
+      youtubeDurationMs > spotifyMs * 1.35
+
+    if (missingVideo || missingDuration || durationMismatch) {
+      if (missingVideo || durationMismatch) {
+        const match = await findYoutubeVideo(
+          current.title,
+          current.artist ?? '',
+          spotifyMs > 0 ? spotifyMs : undefined,
+        )
+        if (match) {
+          youtubeVideoId = match.videoId
+          youtubeDurationMs = match.durationMs
+        }
+      } else if (youtubeVideoId) {
+        const meta = await fetchVideoMetadata(youtubeVideoId)
+        if (meta?.durationMs) youtubeDurationMs = meta.durationMs
+      }
+
+      savePlayback(room, {
+        spotify_uri: current.spotify_uri,
+        title: current.title,
+        artist: current.artist,
+        album_art: current.album_art,
+        duration_ms: current.duration_ms,
+        youtube_video_id: youtubeVideoId,
+        youtube_duration_ms: youtubeDurationMs,
+        started_at: current.started_at ?? Date.now(),
+        paused: 0,
+        paused_at: null,
+      })
+    }
   }
 
   await ensureRoomLive(room)
@@ -365,7 +398,11 @@ export async function handleRequest(
   let youtubeVideoId: string | null = null
   let youtubeDurationMs: number | null = null
   if (room === 'youtube') {
-    const match = await findYoutubeVideo(t.name, t.artists.map((a) => a.name).join(', '))
+    const match = await findYoutubeVideo(
+      t.name,
+      t.artists.map((a) => a.name).join(', '),
+      t.duration_ms,
+    )
     youtubeVideoId = match?.videoId ?? null
     youtubeDurationMs = match?.durationMs ?? null
   }
