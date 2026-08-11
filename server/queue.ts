@@ -26,7 +26,7 @@ import { getNextSpotifyAutopilotTrack, isSpotifyConfigured, loadPlaylistTracks, 
 import { playUriOnDevice, ensureDevicePlaying } from './playback.js'
 import { getActiveSessionId } from './devices.js'
 import { fetchVideoMetadata, findYoutubeVideo } from './youtube.js'
-import { getDefaultYoutubeTrack, initDefaultYoutubeTrack } from './youtubeDefault.js'
+import { getDefaultYoutubeTrack, initDefaultYoutubeTrack, isDefaultYoutubeUri } from './youtubeDefault.js'
 import { getListenerCount, getListeners } from './presence.js'
 
 const REQUEST_COOLDOWN_MS = 3 * 60 * 1000
@@ -113,6 +113,13 @@ function effectiveDurationMs(room: Room): number | null {
     return playback.youtube_duration_ms
   }
   return playback.duration_ms
+}
+
+function isDefaultYoutubePlayback(room: Room): boolean {
+  if (room !== 'youtube') return false
+  const playback = getPlayback(room)
+  if (!playback.spotify_uri) return false
+  return isDefaultYoutubeUri(playback.spotify_uri)
 }
 
 export function getState(room: Room): RadioState {
@@ -266,8 +273,19 @@ async function advanceTrack(room: Room) {
 
 async function tick(room: Room) {
   const playback = getPlayback(room)
+  if (!playback.started_at) return
+
+  if (room === 'youtube' && isDefaultYoutubePlayback(room)) {
+    const pending = getPendingRequests(room)
+    if (pending.length > 0) {
+      await advanceTrack(room)
+    }
+    // Default filler loops client-side — keep playing until someone requests a song.
+    return
+  }
+
   const durationMs = effectiveDurationMs(room)
-  if (!playback.started_at || !durationMs) return
+  if (!durationMs) return
 
   const elapsed = Date.now() - playback.started_at
   if (elapsed >= durationMs - 1500) {
@@ -416,6 +434,12 @@ export async function handleRequest(
   })
   setLastRequestTime(room, sessionId)
   upsertListenerStats(room, sessionId, nickname, avatarId, 'requests')
+
+  if (room === 'youtube' && isDefaultYoutubePlayback(room)) {
+    await advanceTrack(room)
+    return { ok: true, requestId, message: 'playing' }
+  }
+
   broadcastState(room)
   return { ok: true, requestId, message: 'queued' }
 }
