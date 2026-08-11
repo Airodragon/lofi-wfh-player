@@ -47,6 +47,7 @@ ensure_service
 echo "Setting environment variables..."
 RAILWAY_VARS=(
   --set "NODE_ENV=production"
+  --set "RADIO_DATA_DIR=/data"
   --set "SPOTIFY_CLIENT_ID=${SPOTIFY_CLIENT_ID}"
   --set "SPOTIFY_CLIENT_SECRET=${SPOTIFY_CLIENT_SECRET}"
   --set "SPOTIFY_REFRESH_TOKEN=${SPOTIFY_REFRESH_TOKEN}"

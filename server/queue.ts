@@ -287,14 +287,9 @@ async function initRoom(room: Room) {
 
     const missingVideo = !youtubeVideoId
     const missingDuration = !youtubeDurationMs || youtubeDurationMs <= 0
-    const durationMismatch =
-      !!youtubeVideoId &&
-      spotifyMs > 0 &&
-      !!youtubeDurationMs &&
-      youtubeDurationMs > spotifyMs * 1.35
 
-    if (missingVideo || missingDuration || durationMismatch) {
-      if (missingVideo || durationMismatch) {
+    if (missingVideo || missingDuration) {
+      if (missingVideo) {
         const match = await findYoutubeVideo(
           current.title,
           current.artist ?? '',

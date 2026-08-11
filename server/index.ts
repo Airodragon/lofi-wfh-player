@@ -265,20 +265,68 @@ interface LiveSocket extends WebSocket {
   sessionId?: string
 }
 
+const PRESENCE_GRACE_MS = 8_000
+
+const sessionConnectionCount = new Map<string, number>()
+const pendingPresenceRemoval = new Map<string, ReturnType<typeof setTimeout>>()
+
+function sessionConnKey(room: Room, sessionId: string): string {
+  return `${room}:${sessionId}`
+}
+
+function trackSessionConnect(room: Room, sessionId: string | undefined): void {
+  if (!sessionId) return
+  const key = sessionConnKey(room, sessionId)
+  const pending = pendingPresenceRemoval.get(key)
+  if (pending) {
+    clearTimeout(pending)
+    pendingPresenceRemoval.delete(key)
+  }
+  sessionConnectionCount.set(key, (sessionConnectionCount.get(key) ?? 0) + 1)
+}
+
+function trackSessionDisconnect(room: Room, sessionId: string | undefined, onRemoved: () => void): void {
+  if (!sessionId) return
+  const key = sessionConnKey(room, sessionId)
+  const next = (sessionConnectionCount.get(key) ?? 1) - 1
+  if (next > 0) {
+    sessionConnectionCount.set(key, next)
+    return
+  }
+  sessionConnectionCount.delete(key)
+
+  const pending = pendingPresenceRemoval.get(key)
+  if (pending) clearTimeout(pending)
+
+  pendingPresenceRemoval.set(
+    key,
+    setTimeout(() => {
+      pendingPresenceRemoval.delete(key)
+      if ((sessionConnectionCount.get(key) ?? 0) > 0) return
+      onRemoved()
+    }, PRESENCE_GRACE_MS),
+  )
+}
+
 function handlePresenceMessage(room: Room, msg: {
   type?: string
   sessionId?: string
   nickname?: string
   avatarId?: string
 }) {
+  if (msg.type === 'heartbeat' && msg.sessionId) {
+    if (msg.nickname && msg.avatarId) {
+      registerPresence(room, msg.sessionId, msg.nickname, msg.avatarId)
+      setOnlineCount(room, 0)
+    } else {
+      touchPresence(room, msg.sessionId)
+    }
+    if (room === 'spotify') touchListener(msg.sessionId)
+    return
+  }
   if (msg.type === 'presence' && msg.sessionId && msg.nickname && msg.avatarId) {
     registerPresence(room, msg.sessionId, msg.nickname, msg.avatarId)
     setOnlineCount(room, 0)
-    return
-  }
-  if (msg.type === 'heartbeat' && msg.sessionId) {
-    touchPresence(room, msg.sessionId)
-    if (room === 'spotify') touchListener(msg.sessionId)
   }
 }
 
@@ -294,6 +342,7 @@ wss.on('connection', (ws: LiveSocket, req) => {
 
   ws.room = room
   ws.sessionId = url.searchParams.get('session') ?? undefined
+  trackSessionConnect(room, ws.sessionId)
 
   const clients = clientsByRoom.get(room)!
   clients.add(ws)
@@ -316,15 +365,18 @@ wss.on('connection', (ws: LiveSocket, req) => {
 
   ws.on('close', () => {
     clients.delete(ws)
-    if (ws.sessionId) {
-      removePresence(room, ws.sessionId)
-      void checkSkipThreshold(room)
-    }
-    setOnlineCount(room, 0)
+    trackSessionDisconnect(room, ws.sessionId, () => {
+      if (ws.sessionId) {
+        removePresence(room, ws.sessionId)
+        void checkSkipThreshold(room)
+      }
+      setOnlineCount(room, 0)
+      broadcastRoom(room)
 
-    if (room === 'spotify' && ws.sessionId) {
-      void unregisterDevice(ws.sessionId)
-    }
+      if (room === 'spotify' && ws.sessionId) {
+        void unregisterDevice(ws.sessionId)
+      }
+    })
   })
 })
 

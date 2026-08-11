@@ -5,9 +5,10 @@ import { fileURLToPath } from 'url'
 import type { Room } from '../shared/radio.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const dataDir = path.join(__dirname, '..', 'data')
+const dataDir = process.env.RADIO_DATA_DIR ?? path.join(__dirname, '..', 'data')
 if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true })
 const dbPath = path.join(dataDir, 'radio.db')
+console.log(`Radio DB: ${dbPath}`)
 
 const db = new Database(dbPath)
 

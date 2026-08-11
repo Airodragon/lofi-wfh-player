@@ -110,6 +110,19 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
     )
   }, [sessionId])
 
+  const sendHeartbeat = useCallback(() => {
+    const ws = wsRef.current
+    if (ws?.readyState !== WebSocket.OPEN) return
+    ws.send(
+      JSON.stringify({
+        type: 'heartbeat',
+        sessionId,
+        nickname: getDisplayNickname(),
+        avatarId: getAvatarId(),
+      }),
+    )
+  }, [sessionId])
+
   const refreshIdentity = useCallback(() => {
     setNickname(getDisplayNickname())
     sendPresence()
@@ -205,9 +218,7 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
     connectWs()
 
     heartbeatTimer = window.setInterval(() => {
-      if (ws?.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'heartbeat', sessionId }))
-      }
+      sendHeartbeat()
     }, 10_000)
 
     return () => {
@@ -216,7 +227,7 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
       ws?.close()
       wsRef.current = null
     }
-  }, [room, sessionId, fetchState, sendPresence])
+  }, [room, sessionId, fetchState, sendPresence, sendHeartbeat])
 
   useEffect(() => {
     const key = playbackKeyFrom(state)
