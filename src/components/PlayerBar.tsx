@@ -35,9 +35,9 @@ export function PlayerBar() {
   const duration = track?.durationMs ?? 0
 
   return (
-    <footer className="safe-bottom absolute bottom-0 left-0 right-0 z-20 flex justify-center px-3 pb-3 sm:px-4 sm:pb-6">
-      <div className="glass-strong flex w-full max-w-3xl items-center gap-3 rounded-2xl px-3 py-2.5 shadow-2xl sm:gap-4 sm:rounded-full sm:px-5 sm:py-4">
-        <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl bg-white/10 sm:h-14 sm:w-14 sm:rounded-2xl">
+    <footer className="absolute bottom-0 left-0 right-0 z-20 flex justify-center px-4 pb-6">
+      <div className="glass-strong flex w-full max-w-3xl items-center gap-4 rounded-2xl px-4 py-3 shadow-2xl sm:rounded-full sm:px-5 sm:py-4">
+        <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-xl bg-white/10 sm:h-14 sm:w-14 sm:rounded-2xl">
           {isInitialLoad ? (
             <div className="h-full w-full animate-pulse bg-white/10" />
           ) : albumArt ? (
@@ -126,7 +126,7 @@ function ControlButton({
       title={label}
       onClick={onClick}
       disabled={disabled}
-      className="touch-target flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white/90 ring-1 ring-white/10 transition hover:bg-white/15 hover:text-white active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 sm:h-12 sm:w-12"
+      className="flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white/90 ring-1 ring-white/10 transition hover:bg-white/15 hover:text-white disabled:cursor-not-allowed disabled:opacity-40 sm:h-12 sm:w-12"
     >
       {children}
     </button>

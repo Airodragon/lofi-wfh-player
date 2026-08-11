@@ -37,7 +37,7 @@ export function OnlinePanel({ listeners, currentSessionId }: OnlinePanelProps) {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="glass flex min-h-[44px] items-center gap-1.5 rounded-full py-1 pl-1.5 pr-2 text-xs font-medium text-white/80 transition hover:bg-white/10 sm:gap-2 sm:pr-2.5"
+        className="glass flex items-center gap-2 rounded-full py-1 pl-1.5 pr-2.5 text-xs font-medium text-white/80 transition hover:bg-white/10"
         aria-expanded={open}
       >
         <span className="flex -space-x-2">
@@ -56,8 +56,7 @@ export function OnlinePanel({ listeners, currentSessionId }: OnlinePanelProps) {
             ))
           )}
         </span>
-        <span className="tabular-nums text-white/70 sm:hidden">{listeners.length}</span>
-        <span className="hidden tabular-nums text-white/70 sm:inline">
+        <span className="tabular-nums text-white/70">
           {listeners.length} online{overflow > 0 ? ` · +${overflow}` : ''}
         </span>
       </button>

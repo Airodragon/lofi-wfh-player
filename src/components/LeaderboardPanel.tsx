@@ -47,15 +47,13 @@ export function LeaderboardPanel({ sessionId, fetchLeaderboard }: LeaderboardPan
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         title="Room stats"
-        className="touch-target glass flex h-10 w-10 items-center justify-center rounded-full text-white/70 transition hover:bg-white/10 hover:text-white sm:h-8 sm:w-8"
+        className="glass flex h-8 w-8 items-center justify-center rounded-full text-white/70 transition hover:bg-white/10 hover:text-white"
       >
         <TrophyIcon />
       </button>
 
       {open && (
-        <>
-          <div className="fixed inset-0 z-[80] bg-black/40 sm:hidden" aria-hidden onClick={() => setOpen(false)} />
-          <div className="glass-strong fixed inset-x-3 bottom-3 z-[85] max-h-[min(70vh,480px)] overflow-y-auto rounded-2xl p-4 shadow-2xl sm:absolute sm:inset-x-auto sm:bottom-auto sm:right-0 sm:top-full sm:mt-2 sm:max-h-none sm:w-[min(calc(100vw-2rem),36rem)]">
+        <div className="glass-strong absolute right-0 top-full z-50 mt-2 w-[min(calc(100vw-2rem),36rem)] rounded-2xl p-4 shadow-2xl sm:w-[min(calc(100vw-3rem),42rem)]">
           <p className="mb-3 text-sm font-semibold text-white">Room stats</p>
           {loading ? (
             <p className="py-8 text-center text-xs text-white/45">Loading…</p>
@@ -68,8 +66,7 @@ export function LeaderboardPanel({ sessionId, fetchLeaderboard }: LeaderboardPan
           ) : (
             <p className="py-8 text-center text-xs text-white/45">No stats yet — request a song!</p>
           )}
-          </div>
-        </>
+        </div>
       )}
     </div>
   )
