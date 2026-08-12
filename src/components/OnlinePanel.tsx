@@ -89,6 +89,9 @@ export function OnlinePanel({ listeners, currentSessionId }: OnlinePanelProps) {
                         <span className="ml-1.5 text-[10px] text-white/40">(you)</span>
                       )}
                     </p>
+                    {listener.workStatus && (
+                      <p className="text-[10px] capitalize text-white/40">{listener.workStatus}</p>
+                    )}
                   </div>
                   {listener.isActiveSpotifyDevice ? (
                     <span

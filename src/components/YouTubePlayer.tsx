@@ -39,9 +39,20 @@ interface YTPlayer {
   stopVideo: () => void
   seekTo: (seconds: number, allowSeekAhead: boolean) => void
   getCurrentTime: () => number
-  loadVideoById: (videoId: string, startSeconds?: number) => void
+  loadVideoById: (
+    videoIdOrOptions: string | { videoId: string; startSeconds?: number; suggestedQuality?: string },
+    startSeconds?: number,
+  ) => void
+  setPlaybackQuality: (quality: string) => void
+  getPlaybackQuality: () => string
+  setVolume: (volume: number) => void
   destroy: () => void
 }
+
+const PLAYER_WIDTH = '1280'
+const PLAYER_HEIGHT = '720'
+const QUALITY_LADDER = ['highres', 'hd1080', 'hd720'] as const
+const LOW_QUALITIES = new Set(['tiny', 'small', 'medium', 'unknown'])
 
 function loadYouTubeApi(): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -71,6 +82,24 @@ function expectedOffsetSec(startedAt: number | null, durationMs: number, loop: b
   if (!loop || durationMs <= 0) return elapsedSec
   const durationSec = Math.max(1, Math.floor(durationMs / 1000))
   return elapsedSec % durationSec
+}
+
+function applyBestQuality(player: YTPlayer) {
+  try {
+    player.setVolume(100)
+  } catch {
+    // player not ready
+  }
+
+  for (const quality of QUALITY_LADDER) {
+    try {
+      player.setPlaybackQuality(quality)
+      const current = player.getPlaybackQuality()
+      if (current && !LOW_QUALITIES.has(current)) return
+    } catch {
+      // quality API unavailable
+    }
+  }
 }
 
 export function YouTubePlayer() {
@@ -125,11 +154,19 @@ export function YouTubePlayer() {
       setPlayerError('Track took too long to load — tap to retry')
     }, 12_000)
 
-    player.loadVideoById(videoId, expectedOffsetSec(state.startedAt, durationMs, isDefaultLoop))
+    player.loadVideoById({
+      videoId,
+      startSeconds: expectedOffsetSec(state.startedAt, durationMs, isDefaultLoop),
+      suggestedQuality: 'highres',
+    })
+    applyBestQuality(player)
 
     if (shouldPlayRef.current) {
       window.setTimeout(() => {
-        if (shouldPlayRef.current) player.playVideo()
+        if (shouldPlayRef.current) {
+          player.playVideo()
+          applyBestQuality(player)
+        }
       }, 500)
     }
   }
@@ -161,8 +198,8 @@ export function YouTubePlayer() {
         if (!mounted || !containerRef.current || playerRef.current) return
 
         playerRef.current = new window.YT.Player(containerRef.current, {
-          height: '0',
-          width: '0',
+          height: PLAYER_HEIGHT,
+          width: PLAYER_WIDTH,
           playerVars: {
             autoplay: 0,
             controls: 0,
@@ -173,9 +210,11 @@ export function YouTubePlayer() {
             playsinline: 1,
             loop: 1,
             playlist: YOUTUBE_DEFAULT_VIDEO_ID,
+            suggestedQuality: 'highres',
           },
           events: {
-            onReady: () => {
+            onReady: (event) => {
+              applyBestQuality(event.target)
               setReady(true)
               setPlayerConnected(true)
             },
@@ -191,6 +230,8 @@ export function YouTubePlayer() {
               if (event.data === YT.PlayerState.PLAYING) {
                 if (loadTimeoutRef.current) clearTimeout(loadTimeoutRef.current)
                 setPlaybackStatus('playing')
+                applyBestQuality(event.target)
+                window.setTimeout(() => applyBestQuality(event.target), 1500)
               }
               if (event.data === YT.PlayerState.PAUSED && shouldPlayRef.current) {
                 event.target.playVideo()
@@ -280,7 +321,11 @@ export function YouTubePlayer() {
 
   return (
     <>
-      <div ref={containerRef} className="pointer-events-none absolute h-0 w-0 overflow-hidden opacity-0" aria-hidden />
+      <div
+        ref={containerRef}
+        className="pointer-events-none fixed -left-[1400px] -top-[800px] h-[720px] w-[1280px] overflow-hidden opacity-0"
+        aria-hidden
+      />
       {needsInteraction ? (
         <button
           type="button"

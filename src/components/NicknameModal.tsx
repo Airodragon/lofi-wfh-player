@@ -65,11 +65,23 @@ export function CoachMarks({ onDismiss }: CoachMarksProps) {
   return (
     <div className="fixed inset-0 z-[65] flex items-end justify-center bg-black/25 px-4 pb-36 sm:pb-40">
       <div className="glass-strong mb-4 w-full max-w-md rounded-2xl p-5 shadow-2xl">
-        <p className="text-sm font-semibold text-white">Welcome to the lounge</p>
+        <p className="text-sm font-semibold text-white">You&apos;re on the live shared radio</p>
+        <p className="mt-1 text-xs text-white/50">
+          Everyone hears the same track in sync — you can&apos;t scrub the progress bar.
+        </p>
         <ul className="mt-3 space-y-2 text-xs text-white/65">
-          <li>Vote to skip — majority decides when the track changes</li>
-          <li>Request songs — most votes play next</li>
-          <li>Tap your avatar area to set a nickname</li>
+          <li>
+            <span className="text-white/85">Request</span> songs — the queue is vote-weighted, so
+            bumps play sooner
+          </li>
+          <li>
+            <span className="text-white/85">Vote to skip</span> — Space or →; majority of listeners
+            online advances the track
+          </li>
+          <li>
+            You&apos;re listening with whoever&apos;s online right now — chat, like tracks, and set a
+            nickname anytime
+          </li>
         </ul>
         <button
           type="button"

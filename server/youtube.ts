@@ -1,10 +1,15 @@
 import yts from 'yt-search'
 
 const YOUTUBE_API_KEY = process.env.YOUTUBE_API_KEY ?? ''
+const EARLY_ACCEPT_SCORE = 75
+const MIN_ACCEPT_SCORE = 20
 
 export interface YoutubeMatch {
   videoId: string
   durationMs: number
+  score?: number
+  title?: string
+  channel?: string
 }
 
 export interface YoutubeVideoMetadata {
@@ -19,7 +24,12 @@ interface YoutubeCandidate {
   videoId: string
   durationMs: number
   title: string
+  channel?: string
 }
+
+/** Effect / bad-master uploads — never play these. */
+const JUNK_TITLE_RE =
+  /\b(8\s*-?\s*d|8d\s*audio|spatial\s*audio|binaural|slowed|reverb|nightcore|sped\s*-?\s*up|speed\s*-?\s*up|bass\s*boost(?:ed)?|ear\s*-?\s*rape|earrape|volume\s*(?:up|boost)|loud\s*(?:version|mix)|remix|mashup|bootleg|cover(?:s|\s+version|\s+of)?|karaoke|live\s*(?:performance|session|concert|at|from|version)?|concert|performance)\b/i
 
 function parseIsoDuration(iso: string): number {
   const match = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/)
@@ -35,6 +45,7 @@ function searchQueries(title: string, artist: string): string[] {
   const cleanArtist = artist.trim()
   return [
     `${cleanArtist} ${cleanTitle} official audio`,
+    `${cleanArtist} ${cleanTitle} topic`,
     `${cleanTitle} ${cleanArtist} official audio`,
     `${cleanArtist} ${cleanTitle} audio`,
     `${cleanTitle} ${cleanArtist}`,
@@ -42,14 +53,33 @@ function searchQueries(title: string, artist: string): string[] {
   ]
 }
 
+function isJunkCandidate(candidate: YoutubeCandidate): boolean {
+  const title = candidate.title.toLowerCase()
+  const channel = (candidate.channel ?? '').toLowerCase()
+  if (JUNK_TITLE_RE.test(title)) return true
+  // Topic / VEVO / official channels are never junk by channel alone
+  if (channel.includes('topic') || channel.includes('vevo') || channel.includes('official')) {
+    return false
+  }
+  return JUNK_TITLE_RE.test(channel)
+}
+
 function scoreCandidate(candidate: YoutubeCandidate, expectedDurationMs?: number): number {
+  if (isJunkCandidate(candidate)) return -Infinity
+
   let score = 0
   const title = candidate.title.toLowerCase()
+  const channel = (candidate.channel ?? '').toLowerCase()
 
-  if (title.includes('official audio')) score += 50
-  if (title.includes('audio only') || title.includes('audio version')) score += 35
-  if (/\baudio\b/.test(title)) score += 15
+  if (title.includes('official audio')) score += 70
+  if (title.includes('audio only') || title.includes('audio version')) score += 40
+  if (/\bofficial\b/.test(title) && /\baudio\b/.test(title)) score += 25
+  if (/\baudio\b/.test(title)) score += 18
   if (title.includes('lyric')) score += 8
+  if (channel.includes('topic') || channel.endsWith(' - topic')) score += 60
+  if (channel.includes('vevo')) score += 22
+  if (channel.includes('official')) score += 15
+
   if (title.includes('full video') || title.includes('full song')) score -= 50
   if (title.includes('video song') || title.includes('song video')) score -= 30
   if (title.includes('movie scene') || title.includes('promo')) score -= 25
@@ -66,17 +96,30 @@ function scoreCandidate(candidate: YoutubeCandidate, expectedDurationMs?: number
   return score
 }
 
+function filterCandidates(candidates: YoutubeCandidate[]): YoutubeCandidate[] {
+  const seen = new Set<string>()
+  const clean: YoutubeCandidate[] = []
+  for (const candidate of candidates) {
+    if (!candidate.videoId || seen.has(candidate.videoId)) continue
+    if (isJunkCandidate(candidate)) continue
+    seen.add(candidate.videoId)
+    clean.push(candidate)
+  }
+  return clean
+}
+
 function pickBestCandidate(
   candidates: YoutubeCandidate[],
   expectedDurationMs?: number,
-): YoutubeMatch | null {
-  if (candidates.length === 0) return null
+): { match: YoutubeMatch; score: number } | null {
+  const clean = filterCandidates(candidates)
+  if (clean.length === 0) return null
 
-  let best = candidates[0]
+  let best = clean[0]
   let bestScore = scoreCandidate(best, expectedDurationMs)
 
-  for (let i = 1; i < candidates.length; i++) {
-    const candidate = candidates[i]
+  for (let i = 1; i < clean.length; i++) {
+    const candidate = clean[i]
     const candidateScore = scoreCandidate(candidate, expectedDurationMs)
     if (candidateScore > bestScore) {
       best = candidate
@@ -84,7 +127,12 @@ function pickBestCandidate(
     }
   }
 
-  return { videoId: best.videoId, durationMs: best.durationMs }
+  if (bestScore < MIN_ACCEPT_SCORE || !Number.isFinite(bestScore)) return null
+
+  return {
+    match: { videoId: best.videoId, durationMs: best.durationMs },
+    score: bestScore,
+  }
 }
 
 export async function findYoutubeVideo(
@@ -103,38 +151,22 @@ export async function findYoutubeVideo(
       candidates.push(...apiCandidates)
     }
 
-    const ytSearchMatch = await searchViaYtSearch(query, expectedDurationMs)
-    if (ytSearchMatch) {
-      candidates.push({
-        videoId: ytSearchMatch.videoId,
-        durationMs: ytSearchMatch.durationMs,
-        title: ytSearchMatch.title ?? '',
-      })
+    const ytSearchCandidates = await searchViaYtSearch(query)
+    candidates.push(...ytSearchCandidates)
+
+    const picked = pickBestCandidate(candidates, expectedDurationMs)
+    if (!picked) continue
+
+    if (picked.score > bestScore) {
+      bestScore = picked.score
+      bestMatch = picked.match
     }
 
-    const match = pickBestCandidate(candidates, expectedDurationMs)
-    if (!match) continue
-
-    const score = scoreCandidate(
-      {
-        videoId: match.videoId,
-        durationMs: match.durationMs,
-        title: candidates.find((c) => c.videoId === match.videoId)?.title ?? '',
-      },
-      expectedDurationMs,
-    )
-
-    if (score > bestScore) {
-      bestScore = score
-      bestMatch = match
-    }
-
-    // First query targets official audio — stop early on a strong match
-    if (score >= 40) return match
+    if (picked.score >= EARLY_ACCEPT_SCORE) return picked.match
   }
 
   if (!bestMatch) {
-    console.warn(`YouTube: no match for "${title}" by ${artist}`)
+    console.warn(`YouTube: no clean match for "${title}" by ${artist}`)
   }
   return bestMatch
 }
@@ -144,29 +176,21 @@ export async function findYoutubeVideoId(title: string, artist: string): Promise
   return match?.videoId ?? null
 }
 
-async function searchViaYtSearch(
-  query: string,
-  expectedDurationMs?: number,
-): Promise<(YoutubeMatch & { title?: string }) | null> {
+async function searchViaYtSearch(query: string): Promise<YoutubeCandidate[]> {
   try {
     const results = await yts(query)
-    const candidates: YoutubeCandidate[] = results.videos
+    return results.videos
       .filter((v) => v.videoId && v.seconds > 0 && v.live !== true)
-      .slice(0, 8)
+      .slice(0, 10)
       .map((v) => ({
         videoId: v.videoId!,
         durationMs: v.seconds * 1000,
         title: v.title ?? '',
+        channel: v.author?.name ?? '',
       }))
-
-    const match = pickBestCandidate(candidates, expectedDurationMs)
-    if (!match) return null
-
-    const picked = candidates.find((c) => c.videoId === match.videoId)
-    return { ...match, title: picked?.title }
   } catch (err) {
     console.warn(`yt-search failed for "${query}":`, err)
-    return null
+    return []
   }
 }
 
@@ -233,7 +257,8 @@ async function searchViaApi(query: string): Promise<YoutubeCandidate[]> {
     part: 'snippet',
     q: query,
     type: 'video',
-    maxResults: '8',
+    videoCategoryId: '10',
+    maxResults: '10',
     key: YOUTUBE_API_KEY,
   })
 
@@ -248,7 +273,7 @@ async function searchViaApi(query: string): Promise<YoutubeCandidate[]> {
     const data = (await response.json()) as {
       items?: Array<{
         id?: { videoId?: string }
-        snippet?: { title?: string }
+        snippet?: { title?: string; channelTitle?: string }
       }>
     }
 
@@ -268,7 +293,7 @@ async function searchViaApi(query: string): Promise<YoutubeCandidate[]> {
     const metaData = (await metaResponse.json()) as {
       items?: Array<{
         id?: string
-        snippet?: { title?: string }
+        snippet?: { title?: string; channelTitle?: string }
         contentDetails?: { duration?: string }
       }>
     }
@@ -278,6 +303,7 @@ async function searchViaApi(query: string): Promise<YoutubeCandidate[]> {
       .map((item) => ({
         videoId: item.id!,
         title: item.snippet?.title ?? '',
+        channel: item.snippet?.channelTitle ?? '',
         durationMs: parseIsoDuration(item.contentDetails?.duration ?? ''),
       }))
       .filter((item) => item.durationMs > 0)

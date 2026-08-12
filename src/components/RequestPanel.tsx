@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { SearchResult } from '../../shared/radio'
 import { useRadio } from '../context/RadioProvider'
 import { InlineFeedback } from './InlineFeedback'
+import { recordPersonalHistory } from './PersonalHistoryPanel'
 
 type RequestFeedback =
   | { variant: 'success'; title: string; detail: string }
@@ -13,6 +14,41 @@ function formatRequestError(error: string): RequestFeedback {
       variant: 'error',
       title: 'Hold on a sec',
       detail: error.replace('Wait ', 'Try again in '),
+    }
+  }
+  if (error === 'already_in_queue') {
+    return {
+      variant: 'error',
+      title: 'Already in the queue',
+      detail: 'Vote to bump it instead of requesting again',
+    }
+  }
+  if (error === 'currently_playing') {
+    return {
+      variant: 'error',
+      title: 'Playing right now',
+      detail: 'That track is already on the live radio',
+    }
+  }
+  if (error === 'recently_played') {
+    return {
+      variant: 'error',
+      title: 'Played recently',
+      detail: 'Give the room a break — try again later or pick something else',
+    }
+  }
+  if (error === 'no_youtube_match') {
+    return {
+      variant: 'error',
+      title: 'No YouTube match',
+      detail: 'We couldn’t find a clean audio match for the YouTube room',
+    }
+  }
+  if (error.toLowerCase().includes('rate limit')) {
+    return {
+      variant: 'error',
+      title: 'Slow down',
+      detail: error,
     }
   }
 
@@ -76,10 +112,23 @@ export function RequestPanel() {
     try {
       const result = await requestTrack(uri)
       if (result.ok) {
+        const track = results.find((t) => t.spotifyUri === uri)
+        if (track) {
+          recordPersonalHistory({
+            spotifyUri: track.spotifyUri,
+            title: track.title,
+            artist: track.artist,
+            albumArt: track.albumArt,
+            kind: 'requested',
+          })
+        }
         setFeedback({
           variant: 'success',
-          title: 'Added to the queue',
-          detail: 'Plays after the current song · vote to skip when majority agrees',
+          title: result.message === 'playing' ? 'Playing next' : 'Added to the queue',
+          detail:
+            result.message === 'playing'
+              ? 'Cutting in over the station filler · vote to skip when majority agrees'
+              : 'Plays after the current song · vote to bump it up · 3 min between requests',
         })
         setQuery('')
         setResults([])

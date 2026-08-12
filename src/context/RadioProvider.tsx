@@ -8,7 +8,20 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import type { Leaderboard, PlaybackStatus, PresenceState, RadioState, Room, SearchResult, SkipVoter } from '../../shared/radio'
+import type {
+  ChatMessage,
+  Leaderboard,
+  PlaybackStatus,
+  PresenceMoment,
+  PresenceState,
+  RadioState,
+  Room,
+  SearchResult,
+  SkipVoter,
+  TopLikedTrack,
+  WorkStatus,
+} from '../../shared/radio'
+import { CHAT_COOLDOWN_MS, CHAT_HISTORY_LIMIT } from '../../shared/radio'
 import { apiUrl, wsUrl, authFetch, getAuthToken } from '../lib/api'
 import { getIdentity, getDisplayNickname, getAvatarId } from '../lib/identity'
 
@@ -28,14 +41,19 @@ interface RadioContextValue {
   connected: boolean
   error: string | null
   search: (q: string) => Promise<SearchResult[]>
-  requestTrack: (spotifyUri: string) => Promise<{ ok: boolean; error?: string }>
+  requestTrack: (spotifyUri: string) => Promise<{ ok: boolean; error?: string; message?: string }>
   vote: (requestId: number) => Promise<{ ok: boolean; error?: string }>
   voteSkip: () => Promise<{ ok: boolean; error?: string; skipped?: boolean }>
+  likeTrack: () => Promise<{ ok: boolean; error?: string }>
+  unlikeTrack: () => Promise<{ ok: boolean; error?: string }>
   fetchLeaderboard: () => Promise<Leaderboard>
+  fetchTopLiked: () => Promise<TopLikedTrack[]>
   sessionId: string
   nickname: string
   avatarId: string
   hasVotedSkip: boolean
+  hasLiked: boolean
+  isLiking: boolean
   localPosition: number
   playerConnected: boolean
   playbackStatus: PlaybackStatus
@@ -49,6 +67,13 @@ interface RadioContextValue {
   skipNotice: SkipVoter[] | null
   clearSkipNotice: () => void
   skipCooldownSec: number
+  messages: ChatMessage[]
+  sendChat: (text: string) => void
+  chatCooldownSec: number
+  presenceMoment: PresenceMoment | null
+  clearPresenceMoment: () => void
+  workStatus: WorkStatus | null
+  setWorkStatus: (status: WorkStatus | null) => void
 }
 
 const defaultState: RadioState = {
@@ -95,9 +120,20 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
   const [playbackStatus, setPlaybackStatus] = useState<PlaybackStatus>('idle')
   const [isVotingSkip, setIsVotingSkip] = useState(false)
   const [hasVotedSkip, setHasVotedSkip] = useState(false)
+  const [hasLiked, setHasLiked] = useState(false)
+  const [isLiking, setIsLiking] = useState(false)
   const [skipNotice, setSkipNotice] = useState<SkipVoter[] | null>(null)
   const [skipCooldownUntil, setSkipCooldownUntil] = useState(0)
   const [skipCooldownSec, setSkipCooldownSec] = useState(0)
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [chatCooldownUntil, setChatCooldownUntil] = useState(0)
+  const [chatCooldownSec, setChatCooldownSec] = useState(0)
+  const [presenceMoment, setPresenceMoment] = useState<PresenceMoment | null>(null)
+  const [workStatus, setWorkStatusState] = useState<WorkStatus | null>(() => {
+    const stored = localStorage.getItem('lofi_wfh_work_status')
+    if (stored === 'focusing' || stored === 'break' || stored === 'afk') return stored
+    return null
+  })
   const [nickname, setNickname] = useState(identity.nickname)
   const [avatarId] = useState(identity.avatarId)
   const sessionId = identity.sessionId
@@ -117,9 +153,10 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
         sessionId,
         nickname: getDisplayNickname(),
         avatarId: getAvatarId(),
+        workStatus,
       }),
     )
-  }, [sessionId])
+  }, [sessionId, workStatus])
 
   const sendHeartbeat = useCallback(() => {
     const ws = wsRef.current
@@ -130,9 +167,25 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
         sessionId,
         nickname: getDisplayNickname(),
         avatarId: getAvatarId(),
+        workStatus,
       }),
     )
-  }, [sessionId])
+  }, [sessionId, workStatus])
+
+  const setWorkStatus = useCallback(
+    (status: WorkStatus | null) => {
+      setWorkStatusState(status)
+      if (status) localStorage.setItem('lofi_wfh_work_status', status)
+      else localStorage.removeItem('lofi_wfh_work_status')
+      const ws = wsRef.current
+      if (ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'work_status', workStatus: status }))
+      }
+    },
+    [],
+  )
+
+  const clearPresenceMoment = useCallback(() => setPresenceMoment(null), [])
 
   const refreshIdentity = useCallback(() => {
     setNickname(getDisplayNickname())
@@ -174,6 +227,23 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
     return () => clearInterval(id)
   }, [skipCooldownUntil])
 
+  useEffect(() => {
+    if (!chatCooldownUntil) {
+      setChatCooldownSec(0)
+      return
+    }
+
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((chatCooldownUntil - Date.now()) / 1000))
+      setChatCooldownSec(remaining)
+      if (remaining === 0) setChatCooldownUntil(0)
+    }
+
+    tick()
+    const id = window.setInterval(tick, 1000)
+    return () => clearInterval(id)
+  }, [chatCooldownUntil])
+
   const fetchState = useCallback(() => {
     return fetch(apiUrl('/api/state', { room }))
       .then((r) => r.json())
@@ -198,6 +268,21 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
       .catch(() => null)
   }, [room])
 
+  const fetchChat = useCallback(() => {
+    return authFetch(`/api/chat?room=${encodeURIComponent(room)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { messages?: ChatMessage[] } | null) => {
+        if (data?.messages) setMessages(data.messages.slice(-CHAT_HISTORY_LIMIT))
+        return data
+      })
+      .catch(() => null)
+  }, [room])
+
+  useEffect(() => {
+    setMessages([])
+    setChatCooldownUntil(0)
+  }, [room])
+
   useEffect(() => {
     let ws: WebSocket | null = null
     let retryTimer: number | null = null
@@ -219,6 +304,7 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
       sendHeartbeat()
       startHeartbeat()
       void fetchPresence()
+      void fetchChat()
     }
 
     const connectWs = () => {
@@ -244,7 +330,13 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
         try {
           const msg = JSON.parse(event.data) as {
             type: string
-            data: RadioState | PresenceState & { skipVoteThreshold: number } | { voters: SkipVoter[]; sessionId?: string }
+            data:
+              | RadioState
+              | (PresenceState & { skipVoteThreshold: number })
+              | { voters: SkipVoter[]; sessionId?: string }
+              | ChatMessage
+              | PresenceMoment
+              | { error?: string; retryAfterSec?: number }
           }
           if (msg.type === 'auth_ok') {
             authenticated = true
@@ -259,6 +351,24 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
           if (msg.type === 'skipped') {
             const payload = msg.data as { voters: SkipVoter[] }
             if (payload.voters?.length) setSkipNotice(payload.voters)
+          }
+          if (msg.type === 'presence_moment') {
+            setPresenceMoment(msg.data as PresenceMoment)
+          }
+          if (msg.type === 'chat_message') {
+            const message = msg.data as ChatMessage
+            setMessages((prev) => {
+              if (prev.some((m) => m.id === message.id)) return prev
+              return [...prev, message].slice(-CHAT_HISTORY_LIMIT)
+            })
+          }
+          if (msg.type === 'chat_error') {
+            const payload = msg.data as { error?: string; retryAfterSec?: number }
+            if (payload.error === 'cooldown' && payload.retryAfterSec) {
+              setChatCooldownUntil(Date.now() + payload.retryAfterSec * 1000)
+            } else if (payload.error === 'empty' || payload.error === 'invalid') {
+              setChatCooldownUntil(0)
+            }
           }
         } catch {
           // ignore
@@ -275,7 +385,7 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
       ws?.close()
       wsRef.current = null
     }
-  }, [room, fetchState, fetchPresence, sendPresence, sendHeartbeat])
+  }, [room, fetchState, fetchPresence, fetchChat, sendPresence, sendHeartbeat])
 
   useEffect(() => {
     const key = playbackKeyFrom(state)
@@ -284,9 +394,16 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
       playerPositionRef.current = null
       setLocalPosition(0)
       setHasVotedSkip(false)
+      setHasLiked(false)
       if (room === 'youtube' && state.nowPlaying) {
         setPlaybackStatus('loading')
       }
+      void authFetch(`/api/like?room=${encodeURIComponent(room)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { liked?: boolean } | null) => {
+          if (data && playbackKeyRef.current === key) setHasLiked(Boolean(data.liked))
+        })
+        .catch(() => undefined)
     }
   }, [state.nowPlaying, state.startedAt, room])
 
@@ -364,9 +481,9 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
           avatarId: getAvatarId(),
         }),
       })
-      const data = (await res.json()) as { ok?: boolean; error?: string }
+      const data = (await res.json()) as { ok?: boolean; error?: string; message?: string }
       if (!res.ok) return { ok: false, error: data.error ?? 'Request failed' }
-      return { ok: true }
+      return { ok: true, message: data.message }
     },
     [room],
   )
@@ -420,11 +537,70 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
     }
   }, [room])
 
+  const likeTrack = useCallback(async () => {
+    setIsLiking(true)
+    try {
+      const res = await authFetch('/api/like', {
+        method: 'POST',
+        body: JSON.stringify({ room }),
+      })
+      const data = (await res.json()) as { ok?: boolean; error?: string }
+      if (!res.ok) return { ok: false, error: data.error ?? 'Like failed' }
+      setHasLiked(true)
+      return { ok: true }
+    } finally {
+      setIsLiking(false)
+    }
+  }, [room])
+
+  const unlikeTrack = useCallback(async () => {
+    setIsLiking(true)
+    try {
+      const res = await authFetch('/api/unlike', {
+        method: 'POST',
+        body: JSON.stringify({ room }),
+      })
+      const data = (await res.json()) as { ok?: boolean; error?: string }
+      if (!res.ok) return { ok: false, error: data.error ?? 'Unlike failed' }
+      setHasLiked(false)
+      return { ok: true }
+    } finally {
+      setIsLiking(false)
+    }
+  }, [room])
+
   const fetchLeaderboard = useCallback(async () => {
     const res = await fetch(apiUrl('/api/leaderboard', { room }))
     if (!res.ok) throw new Error('Leaderboard unavailable')
     return res.json() as Promise<Leaderboard>
   }, [room])
+
+  const fetchTopLiked = useCallback(async () => {
+    const res = await fetch(apiUrl('/api/top-liked', { room }))
+    if (!res.ok) throw new Error('Top liked unavailable')
+    return res.json() as Promise<TopLikedTrack[]>
+  }, [room])
+
+  const sendChat = useCallback(
+    (text: string) => {
+      const ws = wsRef.current
+      if (ws?.readyState !== WebSocket.OPEN) return
+      if (chatCooldownUntil > Date.now()) return
+      const trimmed = text.replace(/\s+/g, ' ').trim()
+      if (!trimmed) return
+      setChatCooldownUntil(Date.now() + CHAT_COOLDOWN_MS)
+      ws.send(
+        JSON.stringify({
+          type: 'chat_send',
+          sessionId,
+          nickname: getDisplayNickname(),
+          avatarId: getAvatarId(),
+          text: trimmed,
+        }),
+      )
+    },
+    [sessionId, chatCooldownUntil],
+  )
 
   const value = useMemo(
     () => ({
@@ -436,11 +612,16 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
       requestTrack,
       vote,
       voteSkip,
+      likeTrack,
+      unlikeTrack,
       fetchLeaderboard,
+      fetchTopLiked,
       sessionId,
       nickname,
       avatarId,
       hasVotedSkip,
+      hasLiked,
+      isLiking,
       localPosition,
       playerConnected,
       playbackStatus,
@@ -454,6 +635,13 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
       skipNotice,
       clearSkipNotice,
       skipCooldownSec,
+      messages,
+      sendChat,
+      chatCooldownSec,
+      presenceMoment,
+      clearPresenceMoment,
+      workStatus,
+      setWorkStatus,
     }),
     [
       room,
@@ -464,11 +652,16 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
       requestTrack,
       vote,
       voteSkip,
+      likeTrack,
+      unlikeTrack,
       fetchLeaderboard,
+      fetchTopLiked,
       sessionId,
       nickname,
       avatarId,
       hasVotedSkip,
+      hasLiked,
+      isLiking,
       localPosition,
       playerConnected,
       playbackStatus,
@@ -480,6 +673,13 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
       skipNotice,
       clearSkipNotice,
       skipCooldownSec,
+      messages,
+      sendChat,
+      chatCooldownSec,
+      presenceMoment,
+      clearPresenceMoment,
+      workStatus,
+      setWorkStatus,
     ],
   )
 

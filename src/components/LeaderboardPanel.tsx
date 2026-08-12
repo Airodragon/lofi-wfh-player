@@ -58,7 +58,8 @@ export function LeaderboardPanel({ sessionId, fetchLeaderboard }: LeaderboardPan
           {loading ? (
             <p className="py-8 text-center text-xs text-white/45">Loading…</p>
           ) : data ? (
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <StatColumn title="Likes received" entries={data.likesReceived ?? []} sessionId={sessionId} />
               <StatColumn title="Songs requested" entries={data.requests} sessionId={sessionId} />
               <StatColumn title="Votes cast" entries={data.votesCast} sessionId={sessionId} />
               <StatColumn title="Skip votes" entries={data.skipVotes} sessionId={sessionId} />
@@ -82,7 +83,7 @@ function StatColumn({
   sessionId: string
 }) {
   return (
-    <div className="min-w-0 flex-1 rounded-xl bg-white/5 p-3">
+    <div className="min-w-0 rounded-xl bg-white/5 p-3">
       <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-white/45">{title}</p>
       {entries.length === 0 ? (
         <p className="py-4 text-center text-xs text-white/35">—</p>

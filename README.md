@@ -1,36 +1,35 @@
 # Lo-Fi WFH — Shared Radio
 
-A full-screen lo-fi focus player with **shared radio** — visitors open the site and listen immediately. No Spotify Connect required. Song requests are vote-weighted and play in order of popularity.
+A full-screen lo-fi focus player with **shared radio** — visitors open the site and listen immediately. Song requests are vote-weighted and play in order of popularity.
 
-Playback supports **two independent rooms** — pick on open:
+**Default playback is YouTube.** The Spotify room is optional and off unless you enable it.
 
-| Room | Playback | VPN | Premium |
-|------|----------|-----|---------|
-| **Spotify** | Web Playback SDK (best quality) | Turn VPN **off** | Owner needs Premium |
-| **YouTube** | YouTube IFrame (free) | Works with VPN | No |
+| Room | Playback | Notes |
+|------|----------|-------|
+| **YouTube** (default) | YouTube IFrame | Works with VPN; YouTube Premium does **not** unlock richer embed audio |
+| **Spotify** (opt-in) | Web Playback SDK | Best quality; owner needs Premium; turn VPN **off** |
 
-Each room has its own queue, now-playing track, and online count. Search still uses Spotify metadata on the server.
+Search still uses Spotify metadata on the server when Spotify credentials are configured.
 
 ## Features
 
-- Two rooms — Spotify or YouTube playback
-- Shared radio per room — everyone in a room hears the same track
+- Shared YouTube radio — everyone hears the same track
+- Optional Spotify room (env flag) with room picker + switch
 - No visitor login — tap once to start audio (browser autoplay policy)
 - Request songs — search Spotify, vote to bump tracks up the queue
 - Live online count in the top bar
 - Video/photo backgrounds with low-power mode
-- **Switch room** anytime from the top bar
 
 ## Owner setup (one time)
 
-### 1. Spotify Developer app
+### 1. Spotify Developer app (for search / autopilot metadata)
 
 1. Create app at [Spotify Developer Dashboard](https://developer.spotify.com/dashboard)
 2. Add Redirect URIs:
    - `http://127.0.0.1:8888/callback` (for auth script)
 3. Copy **Client ID** and **Client Secret**
 
-**Spotify Premium is required** for Web Playback SDK.
+**Spotify Premium is required** only if you enable the Spotify playback room (`SPOTIFY_ROOM_ENABLED=true`).
 
 ### 2. Configure `.env`
 
@@ -43,7 +42,10 @@ SPOTIFY_CLIENT_ID=your_client_id
 SPOTIFY_CLIENT_SECRET=your_client_secret
 SPOTIFY_PLAYLIST_ID=your_lofi_playlist_id
 SPOTIFY_REFRESH_TOKEN=          # filled by auth script
+SPOTIFY_ROOM_ENABLED=false      # set true to enable Spotify room (also set VITE_SPOTIFY_ROOM_ENABLED=true)
 PORT=3001
+YOUTUBE_API_KEY=                # optional; improves YouTube matching
+YOUTUBE_DEFAULT_VIDEO_ID=XHjxj78AYc0
 ```
 
 ### 3. Authorize once
@@ -67,17 +69,30 @@ Opens:
 
 ## Visitor experience
 
-1. Open the site and **choose a room** (Spotify or YouTube)
-2. Tap **"Tap to start listening"** once
+1. Open the site (YouTube room opens by default)
+2. Tap **"Tap to join the live stream"** once
 3. Click **Request** to search and add songs
 4. Vote on queued tracks to bump them up
-5. Use **Switch room** in the top bar to change rooms
 
 No credentials, no Spotify Connect.
 
-**Spotify room:** disable VPN before entering if your network blocks Spotify.
+**YouTube:** free IFrame playback. Occasional ads. Embeds cannot use YouTube Premium high-quality audio — the player requests the highest adaptive quality the IFrame API allows.
 
-**YouTube room:** free playback; occasional ads; some tracks may not match perfectly.
+**Spotify room (if enabled):** disable VPN before entering if your network blocks Spotify.
+
+### Re-enable Spotify room
+
+Set both:
+
+```env
+# Backend
+SPOTIFY_ROOM_ENABLED=true
+
+# Frontend
+VITE_SPOTIFY_ROOM_ENABLED=true
+```
+
+Then visitors see the room picker and **Switch room** in the top bar again.
 
 ## Background scenes
 
@@ -92,10 +107,10 @@ Drop videos into `assets/videos/` and photos into `assets/image/`. Similar filen
 
 ## Architecture
 
-- **Frontend** (Vite + React): room picker, Spotify or YouTube player, WebSocket client
-- **Backend** (Express + SQLite): per-room queue, votes, Spotify API, YouTube resolution
-- **Spotify room**: server controls queue; browser tab is the Spotify Connect device
-- **YouTube room**: server resolves YouTube video IDs; browser plays via hidden IFrame
+- **Frontend** (Vite + React): YouTube player by default; optional Spotify player + room picker
+- **Backend** (Express + SQLite): queue, votes, Spotify API search, YouTube resolution
+- **YouTube room**: server resolves YouTube video IDs; browser plays via off-screen IFrame (highres ABR)
+- **Spotify room** (opt-in): server controls queue; browser tab is the Spotify Connect device
 
 ## Security
 
@@ -105,7 +120,7 @@ The API uses **signed session tokens** (no user accounts). Visitors complete a o
 |------------|---------------|
 | Signed session tokens | Network-tab replay with fake UUIDs |
 | WebSocket proof-of-presence | Skip/vote/request without an active tab |
-| IP rate limits | Session farming and queue flooding |
+| Session + IP rate limits | Session mint is IP-limited; authenticated actions are per-session (WiFi-safe) |
 | Locked `/api/token` | Stealing the Spotify access token |
 | Turnstile on session mint | Automated bot abuse |
 
@@ -146,10 +161,12 @@ SPOTIFY_CLIENT_ID=
 SPOTIFY_CLIENT_SECRET=
 SPOTIFY_REFRESH_TOKEN=
 SPOTIFY_PLAYLIST_ID=
+SPOTIFY_ROOM_ENABLED=false
 NODE_ENV=production
 SESSION_SECRET=
 TURNSTILE_SECRET_KEY=
 ALLOWED_ORIGINS=https://your-app.vercel.app
+YOUTUBE_API_KEY=
 ```
 
 4. Generate a public domain in Railway (e.g. `https://lofi-wfh-production.up.railway.app`)
@@ -169,6 +186,7 @@ Run `npm run auth:spotify` locally first to get `SPOTIFY_REFRESH_TOKEN`, then pa
 VITE_API_URL=https://your-railway-url.up.railway.app
 VITE_SITE_URL=https://your-app.vercel.app
 VITE_TURNSTILE_SITE_KEY=
+# VITE_SPOTIFY_ROOM_ENABLED=true   # only if enabling Spotify room
 ```
 
 `VITE_SITE_URL` powers canonical URLs, Open Graph tags, `sitemap.xml`, and `robots.txt`. Set it to your exact Vercel production URL after the first deploy.
@@ -196,10 +214,10 @@ Redeploy Railway after updating.
 | Issue | Fix |
 |-------|-----|
 | "Radio server offline" | Run `npm run dev` (starts both client + server) |
-| No music after tap (Spotify room) | Turn off VPN; confirm Premium; re-run `npm run auth:spotify` |
-| No music after tap (YouTube room) | Check if YouTube is blocked; try skip or another song |
+| No music after tap (YouTube) | Check if YouTube is blocked; try skip or another song |
 | "No YouTube match" | Track not on YouTube — skip or request another song |
-| VPN blocks Spotify | Use **YouTube room** instead |
+| Thin / low YouTube audio | Expected embed ceiling; Premium does not help IFrame audio |
+| No music after tap (Spotify room) | Enable room flags; turn off VPN; Premium; re-run `npm run auth:spotify` |
 | Search fails | Verify `SPOTIFY_REFRESH_TOKEN` in `.env` |
 | "Premium required" | Web Playback SDK needs a Spotify Premium account |
 | Multiple tabs fighting | Only one browser tab should be the active player |

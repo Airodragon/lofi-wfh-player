@@ -1,7 +1,6 @@
 interface ProgressBarProps {
   position: number
   duration: number
-  onSeek: (positionMs: number) => void
   loading?: boolean
   buffering?: boolean
 }
@@ -13,34 +12,30 @@ function formatDuration(ms: number): string {
   return `${minutes}:${seconds.toString().padStart(2, '0')}`
 }
 
-export function ProgressBar({ position, duration, onSeek, loading, buffering }: ProgressBarProps) {
-  const progress = duration > 0 ? (position / duration) * 100 : 0
+/** Display-only progress — shared live radio cannot seek. */
+export function ProgressBar({ position, duration, loading, buffering }: ProgressBarProps) {
+  const progress = duration > 0 ? Math.min(100, (position / duration) * 100) : 0
   const indeterminate = loading || buffering
-
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = Number(e.target.value)
-    onSeek((value / 100) * duration)
-  }
 
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1">
-      <div className="relative">
-        {indeterminate && (
-          <div className="absolute inset-0 h-1 overflow-hidden rounded-full bg-white/10">
-            <div className="progress-shimmer h-full w-1/3 rounded-full bg-white/40" />
-          </div>
+      <div
+        className="relative h-1 w-full overflow-hidden rounded-full bg-white/20"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={indeterminate ? undefined : Math.round(progress)}
+        aria-label="Live radio progress — cannot seek"
+        title="Live radio — everyone hears the same place in the track"
+      >
+        {indeterminate ? (
+          <div className="progress-shimmer h-full w-1/3 rounded-full bg-white/40" />
+        ) : (
+          <div
+            className="h-full rounded-full bg-white/70 transition-[width] duration-300 ease-linear"
+            style={{ width: `${progress}%` }}
+          />
         )}
-        <input
-          type="range"
-          min={0}
-          max={100}
-          step={0.1}
-          value={indeterminate ? 0 : progress}
-          onChange={handleChange}
-          disabled={indeterminate}
-          aria-label="Seek"
-          className={`h-1 w-full cursor-pointer appearance-none rounded-full bg-white/20 accent-white disabled:cursor-default disabled:opacity-40 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white ${indeterminate ? 'opacity-0' : ''}`}
-        />
       </div>
       <div className="flex justify-between text-[10px] tabular-nums text-white/50">
         <span>{formatDuration(position)}</span>

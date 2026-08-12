@@ -7,26 +7,52 @@ import { BackgroundMedia } from './components/BackgroundMedia'
 import { SpotifyPlayer } from './components/SpotifyPlayer'
 import { YouTubePlayer } from './components/YouTubePlayer'
 import { QueuePanel } from './components/QueuePanel'
+import { TopLikedPanel } from './components/TopLikedPanel'
 import { RoomPicker } from './components/RoomPicker'
 import { CoachMarks } from './components/NicknameModal'
 import { SkipToast } from './components/SkipToast'
+import { PresenceMomentToast } from './components/PresenceMomentToast'
+import { ThemeGradeOverlay } from './components/ThemePicker'
 import { useBackground, useKeyboardShortcuts } from './hooks/useBackground'
 import { useFullscreen } from './hooks/useFullscreen'
-import { clearStoredRoom, getStoredRoom } from './lib/room'
+import { useFocusMode } from './hooks/useFocusMode'
+import { useTheme } from './hooks/useTheme'
+import { clearStoredRoom, getStoredRoom, storeRoom } from './lib/room'
+import { isSpotifyRoomEnabled } from './lib/spotifyRoom'
 import { SessionGate } from './components/SessionGate'
 import { stopAllPlayback } from './lib/audioLifecycle'
 
 const COACH_KEY = 'lofi_wfh_coach_seen'
+const spotifyRoomEnabled = isSpotifyRoomEnabled()
 
-function AppContent({ room, onLeaveRoom }: { room: Room; onLeaveRoom: () => void }) {
-  const { sceneId, setSceneId, lowPowerMode, setLowPowerMode } = useBackground()
-  const { voteSkip, playerConnected, room: activeRoom, skipNotice, clearSkipNotice } = useRadio()
+function initialRoom(): Room | null {
+  if (!spotifyRoomEnabled) {
+    storeRoom('youtube')
+    return 'youtube'
+  }
+  return getStoredRoom()
+}
+
+function AppContent({ room, onLeaveRoom }: { room: Room; onLeaveRoom?: () => void }) {
+  const { sceneId, setSceneId, lowPowerMode, setLowPowerMode, applyTimeOfDayScene } = useBackground()
+  const { theme } = useTheme()
+  const {
+    voteSkip,
+    playerConnected,
+    room: activeRoom,
+    skipNotice,
+    clearSkipNotice,
+    presenceMoment,
+    clearPresenceMoment,
+  } = useRadio()
   const { isFullscreen, isSupported, toggleFullscreen } = useFullscreen()
+  const { focusMode, toggleFocusMode, chromeVisible } = useFocusMode()
   const [showCoach, setShowCoach] = useState(() => !localStorage.getItem(COACH_KEY))
 
   useKeyboardShortcuts({
     onNext: () => void voteSkip(),
     onToggleFullscreen: isSupported ? toggleFullscreen : undefined,
+    onToggleFocusMode: toggleFocusMode,
   })
 
   const dismissCoach = () => {
@@ -40,9 +66,10 @@ function AppContent({ room, onLeaveRoom }: { room: Room; onLeaveRoom: () => void
 
   return (
     <div className="relative h-full w-full overflow-hidden">
+      <ThemeGradeOverlay themeId={theme} />
       <BackgroundMedia sceneId={sceneId} lowPowerMode={lowPowerMode} />
       {room === 'spotify' ? (
-        <SpotifyPlayer onSwitchRoom={onLeaveRoom} />
+        <SpotifyPlayer onSwitchRoom={onLeaveRoom ?? (() => undefined)} />
       ) : (
         <YouTubePlayer />
       )}
@@ -54,15 +81,28 @@ function AppContent({ room, onLeaveRoom }: { room: Room; onLeaveRoom: () => void
         lowPowerMode={lowPowerMode}
         onSceneChange={setSceneId}
         onLowPowerChange={setLowPowerMode}
+        onApplyTimeOfDay={applyTimeOfDayScene}
         isFullscreen={isFullscreen}
         isFullscreenSupported={isSupported}
         onToggleFullscreen={toggleFullscreen}
+        focusMode={focusMode}
+        onToggleFocusMode={toggleFocusMode}
+        chromeVisible={chromeVisible}
       />
 
-      <QueuePanel />
-      <PlayerBar />
+      <div
+        className={`transition-opacity duration-300 ${
+          focusMode && !chromeVisible ? 'pointer-events-none opacity-0' : 'opacity-100'
+        }`}
+      >
+        <TopLikedPanel />
+        <QueuePanel />
+      </div>
+
+      <PlayerBar focusDimmed={focusMode && !chromeVisible} />
 
       <SkipToast voters={skipNotice} onDone={clearSkipNotice} />
+      <PresenceMomentToast moment={presenceMoment} onDone={clearPresenceMoment} />
 
       {coachReady && <CoachMarks onDismiss={dismissCoach} />}
     </div>
@@ -70,11 +110,11 @@ function AppContent({ room, onLeaveRoom }: { room: Room; onLeaveRoom: () => void
 }
 
 export default function App() {
-  const [room, setRoom] = useState<Room | null>(() => getStoredRoom())
+  const [room, setRoom] = useState<Room | null>(() => initialRoom())
   const [isSwitching, setIsSwitching] = useState(false)
 
   const leaveRoom = async () => {
-    if (!room) return
+    if (!room || !spotifyRoomEnabled) return
     setIsSwitching(true)
     await stopAllPlayback(room)
     clearStoredRoom()
@@ -95,7 +135,10 @@ export default function App() {
         <RoomPicker onSelect={setRoom} />
       ) : (
         <RadioProvider key={room} room={room}>
-          <AppContent room={room} onLeaveRoom={leaveRoom} />
+          <AppContent
+            room={room}
+            onLeaveRoom={spotifyRoomEnabled ? leaveRoom : undefined}
+          />
         </RadioProvider>
       )}
     </SessionGate>

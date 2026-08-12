@@ -35,16 +35,37 @@ export function BackgroundMedia({ sceneId, lowPowerMode }: BackgroundMediaProps)
 
   const showImage = scene.kind === 'image' || (lowPowerMode && scene.imageUrl)
   const imageSrc = scene.imageUrl
+  const isStill = scene.kind === 'image'
 
   return (
-    <div className="absolute inset-0 overflow-hidden bg-[#0a0a0a]">
+    <div className="absolute inset-0 overflow-hidden bg-[#1a1210]">
       {showImage && imageSrc ? (
-        <img
-          src={imageSrc}
-          alt=""
-          className="absolute inset-0 h-full w-full scale-105 object-cover"
-          draggable={false}
-        />
+        isStill ? (
+          <>
+            {/* Edge-to-edge fill — blurred cover removes letterbox bars */}
+            <img
+              src={imageSrc}
+              alt=""
+              aria-hidden
+              className="absolute inset-0 h-full w-full scale-110 object-cover object-center blur-2xl brightness-90"
+              draggable={false}
+            />
+            {/* Full composition, uncropped */}
+            <img
+              src={imageSrc}
+              alt=""
+              className="absolute inset-0 h-full w-full object-contain object-cover"
+              draggable={false}
+            />
+          </>
+        ) : (
+          <img
+            src={imageSrc}
+            alt=""
+            className="absolute inset-0 h-full w-full object-cover object-cover"
+            draggable={false}
+          />
+        )
       ) : scene.videoUrl ? (
         <video
           ref={videoRef}
@@ -55,14 +76,23 @@ export function BackgroundMedia({ sceneId, lowPowerMode }: BackgroundMediaProps)
           playsInline
           disablePictureInPicture
           preload="auto"
-          className="absolute inset-0 h-full w-full scale-105 object-cover"
+          className="absolute inset-0 h-full w-full object-cover object-center"
           src={scene.videoUrl}
         />
       ) : null}
 
-      <div className="absolute inset-0 bg-black/25" />
-      <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_45%,rgba(0,0,0,0.5)_100%)]" />
-      <div className="absolute inset-0 bg-gradient-to-t from-black/40 via-transparent to-black/20" />
+      {isStill ? (
+        <>
+          <div className="absolute inset-0 bg-black/5" />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/15 via-transparent to-transparent" />
+        </>
+      ) : (
+        <>
+          <div className="absolute inset-0 bg-black/20" />
+          <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_50%,rgba(0,0,0,0.35)_100%)]" />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/30 via-transparent to-black/15" />
+        </>
+      )}
     </div>
   )
 }

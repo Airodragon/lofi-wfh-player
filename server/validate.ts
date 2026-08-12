@@ -24,3 +24,9 @@ export function validateAvatarId(avatarId: string): boolean {
 export function sanitizeNickname(nickname: string): string {
   return nickname.trim().slice(0, 20)
 }
+
+export function sanitizeChatText(raw: string, maxLength: number): string | null {
+  const text = raw.replace(/\s+/g, ' ').trim().slice(0, maxLength)
+  if (!text) return null
+  return text
+}

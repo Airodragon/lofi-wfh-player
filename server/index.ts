@@ -6,16 +6,21 @@ import { WebSocketServer, WebSocket } from 'ws'
 import {
   getState,
   getLeaderboardState,
+  getTopLikedState,
   handleRequest,
   handleSearch,
   handleVote,
   handleVoteSkip,
+  handleLike,
+  handleUnlike,
+  sessionHasLikedCurrent,
   initQueue,
   setBroadcast,
   setSkipBroadcast,
+  setMomentBroadcast,
   checkSkipThreshold,
 } from './queue.js'
-import { getAccessToken } from './spotify.js'
+import { getAccessToken, isSpotifyRoomEnabled } from './spotify.js'
 import { registerDevice, unregisterDevice, syncDeviceForSession, startPlaybackHandoffJanitor } from './playback.js'
 import { touchListener } from './devices.js'
 import {
@@ -24,10 +29,19 @@ import {
   removePresence,
   startPresenceJanitor,
   getPresenceState,
+  setWorkStatus,
   trackWsSession,
   untrackWsSession,
 } from './presence.js'
-import { isRoom, skipVoteThresholdFor, type Room, type SkipVoter } from '../shared/radio.js'
+import {
+  CHAT_COOLDOWN_MS,
+  isRoom,
+  isWorkStatus,
+  skipVoteThresholdFor,
+  type ChatMessage,
+  type Room,
+  type SkipVoter,
+} from '../shared/radio.js'
 import { mintSession, verifyToken, verifyTurnstile } from './session.js'
 import {
   attachClientIp,
@@ -36,8 +50,9 @@ import {
   rateLimitIp,
   rateLimitSession,
 } from './middleware.js'
-import { getClientIp } from './rateLimit.js'
+import { checkRateLimit, getClientIp } from './rateLimit.js'
 import { sanitizeNickname, validateAvatarId, validateNickname } from './validate.js'
+import { appendChatMessage, listRecentChat, sanitizeChatText } from './chat.js'
 
 const PORT = Number(process.env.PORT ?? 3001)
 const HOST = process.env.HOST ?? (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1')
@@ -71,10 +86,16 @@ function parseRoom(value: unknown): Room {
   }
   const room = String(value)
   if (!isRoom(room)) throw new Error('Invalid room')
+  if (room === 'spotify' && !isSpotifyRoomEnabled()) {
+    throw new Error('Spotify room is disabled')
+  }
   return room
 }
 
 function requireSpotifyRoom(room: Room): void {
+  if (!isSpotifyRoomEnabled()) {
+    throw new Error('Spotify room is disabled')
+  }
   if (room !== 'spotify') {
     throw new Error('This endpoint is only for the Spotify room')
   }
@@ -113,12 +134,56 @@ function broadcastPresence(room: Room) {
   }
 }
 
+function broadcastChatMessage(room: Room, message: ChatMessage) {
+  const clients = clientsByRoom.get(room)!
+  const payload = JSON.stringify({ type: 'chat_message', data: message })
+  for (const client of clients) {
+    if (client.readyState === WebSocket.OPEN) client.send(payload)
+  }
+}
+
+function broadcastPresenceMoment(
+  room: Room,
+  moment: { kind: 'request' | 'bump' | 'skip'; nickname: string; avatarId?: string | null; detail: string },
+) {
+  const clients = clientsByRoom.get(room)!
+  const payload = JSON.stringify({
+    type: 'presence_moment',
+    data: {
+      id: `${moment.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      ...moment,
+      createdAt: Date.now(),
+    },
+  })
+  for (const client of clients) {
+    if (client.readyState === WebSocket.OPEN) client.send(payload)
+  }
+}
+
+function sendChatError(
+  ws: WebSocket,
+  error: 'cooldown' | 'invalid' | 'empty',
+  retryAfterSec?: number,
+) {
+  if (ws.readyState !== WebSocket.OPEN) return
+  ws.send(
+    JSON.stringify({
+      type: 'chat_error',
+      data: {
+        error,
+        ...(retryAfterSec !== undefined ? { retryAfterSec } : {}),
+      },
+    }),
+  )
+}
+
 function notifyPresenceChange(room: Room) {
   broadcastPresence(room)
 }
 
 setBroadcast(broadcastRoom)
 setSkipBroadcast(broadcastSkipNotice)
+setMomentBroadcast(broadcastPresenceMoment)
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true })
@@ -339,10 +404,74 @@ app.post('/api/vote-skip', requireSession, async (req, res) => {
   }
 })
 
+app.post('/api/like', requireSession, async (req, res) => {
+  try {
+    const { room: roomRaw } = req.body as { room?: string }
+    const sessionId = req.sessionId!
+    const room = parseRoom(roomRaw)
+    requireLiveSession(room)(req, res, () => {
+      const result = handleLike(room, sessionId)
+      if (!result.ok) {
+        const status = result.error === 'nothing_playing' || result.error === 'not_likeable' ? 400 : 409
+        return res.status(status).json({ error: result.error })
+      }
+      res.json(result)
+    })
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Like failed' })
+  }
+})
+
+app.post('/api/unlike', requireSession, async (req, res) => {
+  try {
+    const { room: roomRaw } = req.body as { room?: string }
+    const sessionId = req.sessionId!
+    const room = parseRoom(roomRaw)
+    requireLiveSession(room)(req, res, () => {
+      const result = handleUnlike(room, sessionId)
+      if (!result.ok) {
+        const status = result.error === 'nothing_playing' ? 400 : 409
+        return res.status(status).json({ error: result.error })
+      }
+      res.json(result)
+    })
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unlike failed' })
+  }
+})
+
+app.get('/api/like', requireSession, (req, res) => {
+  try {
+    const room = parseRoom(req.query.room)
+    const sessionId = req.sessionId!
+    res.json({ liked: sessionHasLikedCurrent(room, sessionId) })
+  } catch {
+    res.status(400).json({ error: 'Invalid room' })
+  }
+})
+
+app.get('/api/top-liked', (req, res) => {
+  try {
+    const room = parseRoom(req.query.room)
+    res.json(getTopLikedState(room))
+  } catch {
+    res.status(400).json({ error: 'Invalid room' })
+  }
+})
+
 app.get('/api/leaderboard', (req, res) => {
   try {
     const room = parseRoom(req.query.room)
     res.json(getLeaderboardState(room))
+  } catch {
+    res.status(400).json({ error: 'Invalid room' })
+  }
+})
+
+app.get('/api/chat', requireSession, (req, res) => {
+  try {
+    const room = parseRoom(req.query.room)
+    res.json({ messages: listRecentChat(room) })
   } catch {
     res.status(400).json({ error: 'Invalid room' })
   }
@@ -411,6 +540,8 @@ function handlePresenceMessage(
     nickname?: string
     avatarId?: string
     token?: string
+    text?: string
+    workStatus?: string | null
   },
 ) {
   if (msg.type === 'auth' && msg.token && !ws.authenticated) {
@@ -433,7 +564,13 @@ function handlePresenceMessage(
 
   if (msg.type === 'heartbeat') {
     if (msg.nickname && msg.avatarId && validateNickname(msg.nickname).ok && validateAvatarId(msg.avatarId)) {
-      registerPresence(room, sessionId, sanitizeNickname(msg.nickname), msg.avatarId)
+      const status =
+        msg.workStatus === null
+          ? null
+          : typeof msg.workStatus === 'string' && isWorkStatus(msg.workStatus)
+            ? msg.workStatus
+            : undefined
+      registerPresence(room, sessionId, sanitizeNickname(msg.nickname), msg.avatarId, status)
       notifyPresenceChange(room)
     } else {
       touchPresence(room, sessionId)
@@ -444,8 +581,63 @@ function handlePresenceMessage(
 
   if (msg.type === 'presence' && msg.nickname && msg.avatarId) {
     if (!validateNickname(msg.nickname).ok || !validateAvatarId(msg.avatarId)) return
-    registerPresence(room, sessionId, sanitizeNickname(msg.nickname), msg.avatarId)
+    const status =
+      msg.workStatus === null
+        ? null
+        : typeof msg.workStatus === 'string' && isWorkStatus(msg.workStatus)
+          ? msg.workStatus
+          : undefined
+    registerPresence(room, sessionId, sanitizeNickname(msg.nickname), msg.avatarId, status)
     notifyPresenceChange(room)
+    return
+  }
+
+  if (msg.type === 'work_status') {
+    const status =
+      msg.workStatus === null || msg.workStatus === undefined
+        ? null
+        : isWorkStatus(String(msg.workStatus))
+          ? (msg.workStatus as typeof msg.workStatus & string)
+          : null
+    if (status !== null && !isWorkStatus(String(status))) return
+    setWorkStatus(room, sessionId, status && isWorkStatus(status) ? status : null)
+    notifyPresenceChange(room)
+    return
+  }
+
+  if (msg.type === 'chat_send') {
+    if (!msg.nickname || !msg.avatarId) {
+      sendChatError(ws, 'invalid')
+      return
+    }
+    const nickCheck = validateNickname(msg.nickname)
+    if (!nickCheck.ok || !validateAvatarId(msg.avatarId)) {
+      sendChatError(ws, 'invalid')
+      return
+    }
+    const text = sanitizeChatText(typeof msg.text === 'string' ? msg.text : '')
+    if (!text) {
+      sendChatError(ws, 'empty')
+      return
+    }
+
+    const rate = checkRateLimit(`chat:${room}:${sessionId}`, 1, CHAT_COOLDOWN_MS)
+    if (!rate.ok) {
+      sendChatError(ws, 'cooldown', rate.retryAfterSec)
+      return
+    }
+
+    const nowPlaying = getState(room).nowPlaying
+    const message = appendChatMessage(
+      room,
+      sessionId,
+      sanitizeNickname(msg.nickname),
+      msg.avatarId,
+      text,
+      nowPlaying?.title ?? null,
+      nowPlaying?.artist ?? null,
+    )
+    broadcastChatMessage(room, message)
   }
 }
 
@@ -477,6 +669,7 @@ wss.on('connection', (ws: LiveSocket, req) => {
         nickname?: string
         avatarId?: string
         token?: string
+        text?: string
       }
       handlePresenceMessage(ws, room, msg)
       if (ws.authenticated) clearTimeout(authTimer)
@@ -511,7 +704,11 @@ initQueue()
       void checkSkipThreshold(room)
       notifyPresenceChange(room)
     })
-    console.log('Radio queue ready (spotify + youtube rooms)')
+    console.log(
+      isSpotifyRoomEnabled()
+        ? 'Radio queue ready (spotify + youtube rooms)'
+        : 'Radio queue ready (youtube room)',
+    )
   })
   .catch((err) => {
     console.error('Queue init error:', err)

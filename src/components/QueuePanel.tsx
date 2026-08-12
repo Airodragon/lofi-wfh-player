@@ -43,10 +43,13 @@ export function QueuePanel() {
       {open && (
         <div className="glass-strong w-[min(90vw,320px)] rounded-2xl p-3 shadow-2xl">
           <p className="mb-2 text-xs font-semibold text-white/80">Up next · vote to bump</p>
+          <p className="mb-2 text-[10px] text-white/40">
+            Fair share: 3 min between your requests · recently played songs cool down
+          </p>
 
           {state.queue.length === 0 ? (
             <p className="py-6 text-center text-xs text-white/45">
-              Queue is empty — request a song to fill it up
+              Queue empty — station plays community likes, then the default track
             </p>
           ) : (
             <>

@@ -1,4 +1,4 @@
-import type { ListenerProfile, Room } from '../shared/radio.js'
+import type { ListenerProfile, Room, WorkStatus } from '../shared/radio.js'
 import { getActiveSessionId } from './devices.js'
 
 export const PRESENCE_MIN_MS = 30_000
@@ -10,6 +10,7 @@ interface PresenceEntry {
   avatarId: string
   lastSeen: number
   firstSeen: number
+  workStatus: WorkStatus | null
 }
 
 const byRoom = new Map<Room, Map<string, PresenceEntry>>(
@@ -56,6 +57,7 @@ export function registerPresence(
   sessionId: string,
   nickname: string,
   avatarId: string,
+  workStatus?: WorkStatus | null,
 ): void {
   pruneStale(room)
   const now = Date.now()
@@ -66,7 +68,15 @@ export function registerPresence(
     avatarId,
     lastSeen: now,
     firstSeen: existing?.firstSeen ?? now,
+    workStatus: workStatus !== undefined ? workStatus : existing?.workStatus ?? null,
   })
+}
+
+export function setWorkStatus(room: Room, sessionId: string, workStatus: WorkStatus | null): void {
+  const entry = roomMap(room).get(sessionId)
+  if (!entry) return
+  entry.workStatus = workStatus
+  entry.lastSeen = Date.now()
 }
 
 export function touchPresence(room: Room, sessionId: string): void {
@@ -122,6 +132,7 @@ export function getListeners(room: Room): ListenerProfile[] {
       nickname: entry.nickname,
       avatarId: entry.avatarId,
       isActiveSpotifyDevice: activeSpotify === entry.sessionId,
+      workStatus: entry.workStatus,
     }))
 }
 

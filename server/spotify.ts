@@ -22,6 +22,11 @@ export function isSpotifyConfigured(): boolean {
   return Boolean(CLIENT_ID && REFRESH_TOKEN)
 }
 
+/** Spotify playback room is opt-in; search/metadata still use Spotify API when configured. */
+export function isSpotifyRoomEnabled(): boolean {
+  return process.env.SPOTIFY_ROOM_ENABLED === 'true'
+}
+
 async function refreshAccessToken(): Promise<string> {
   if (!CLIENT_ID || !REFRESH_TOKEN) {
     throw new Error('Spotify not configured. Run npm run auth:spotify and set SPOTIFY_REFRESH_TOKEN in .env')

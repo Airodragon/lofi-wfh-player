@@ -57,7 +57,12 @@ const SCENE_LABELS: Record<string, string> = {
   'art-lofi-anime-rooftop-dawn': 'Rooftop Dawn',
   'art-boy-looking-out-to-city': 'City Window View',
   'art-smoking-and-thinking': 'Late Night Thoughts',
+  'art-working-from-home': 'Working From Home',
 }
+
+/** Still reserved as the default room background — not used as a video low-power pair */
+const DEFAULT_SCENE_ID = 'art-working-from-home'
+const RESERVED_IMAGE_NAMES = new Set(['working from home'])
 
 const videoModules = import.meta.glob('../../assets/videos/*.mp4', {
   eager: true,
@@ -90,6 +95,7 @@ function findBestImage(videoName: string): string | null {
   let bestScore = 0
 
   for (const { name, url } of imageEntries) {
+    if (RESERVED_IMAGE_NAMES.has(normalize(name))) continue
     const score = matchScore(videoName, name)
     if (score > bestScore) {
       bestScore = score
@@ -97,7 +103,8 @@ function findBestImage(videoName: string): string | null {
     }
   }
 
-  return bestScore >= 15 ? bestUrl : imageEntries[0]?.url ?? null
+  const fallback = imageEntries.find(({ name }) => !RESERVED_IMAGE_NAMES.has(normalize(name)))
+  return bestScore >= 15 ? bestUrl : fallback?.url ?? null
 }
 
 const videoScenes: Scene[] = Object.entries(videoModules).map(([path, videoUrl]) => {
@@ -128,11 +135,27 @@ const imageOnlyScenes: Scene[] = imageEntries
     }
   })
 
-export const scenes: Scene[] = [...videoScenes, ...imageOnlyScenes].sort((a, b) =>
-  a.label.localeCompare(b.label),
-)
+export const scenes: Scene[] = [...videoScenes, ...imageOnlyScenes].sort((a, b) => {
+  if (a.id === DEFAULT_SCENE_ID) return -1
+  if (b.id === DEFAULT_SCENE_ID) return 1
+  return a.label.localeCompare(b.label)
+})
 
-export const defaultSceneId = scenes[0]?.id ?? ''
+export const defaultSceneId =
+  scenes.find((s) => s.id === DEFAULT_SCENE_ID)?.id ?? scenes[0]?.id ?? ''
+
+/** Soft time-of-day scene suggestions for atmosphere without forcing a change. */
+export function suggestSceneForHour(hour = new Date().getHours()): string {
+  const night = scenes.find((s) => /night|midnight|city-night|train/.test(s.id))
+  const morning = scenes.find((s) => /morning|dawn|rooftop|mornign/.test(s.id))
+  const rain = scenes.find((s) => /rain|study/.test(s.id))
+  const sunset = scenes.find((s) => /sunset|mountain/.test(s.id))
+
+  if (hour >= 5 && hour < 11) return morning?.id ?? defaultSceneId
+  if (hour >= 11 && hour < 17) return rain?.id ?? defaultSceneId
+  if (hour >= 17 && hour < 21) return sunset?.id ?? defaultSceneId
+  return night?.id ?? defaultSceneId
+}
 
 export function getScene(id: string): Scene | undefined {
   return scenes.find((s) => s.id === id)

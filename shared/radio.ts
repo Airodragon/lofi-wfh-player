@@ -8,6 +8,16 @@ export function isRoom(value: string): value is Room {
   return value === 'spotify' || value === 'youtube'
 }
 
+export type StationSource = 'request' | 'community_likes' | 'default' | 'autopilot'
+
+export type WorkStatus = 'focusing' | 'break' | 'afk'
+
+export const WORK_STATUSES: WorkStatus[] = ['focusing', 'break', 'afk']
+
+export function isWorkStatus(value: string): value is WorkStatus {
+  return value === 'focusing' || value === 'break' || value === 'afk'
+}
+
 export interface TrackInfo {
   spotifyUri: string
   title: string
@@ -15,6 +25,29 @@ export interface TrackInfo {
   albumArt: string | null
   durationMs: number
   youtubeVideoId: string | null
+  requesterNickname?: string | null
+  requesterAvatarId?: string | null
+  likeCount?: number
+  likeable?: boolean
+  /** How this track entered now-playing when it wasn't a listener request */
+  stationSource?: StationSource
+}
+
+export interface PresenceMoment {
+  id: string
+  kind: 'request' | 'bump' | 'skip'
+  nickname: string
+  avatarId?: string | null
+  detail: string
+  createdAt: number
+}
+
+export interface TopLikedTrack {
+  spotifyUri: string
+  title: string
+  artist: string
+  albumArt: string | null
+  likes: number
 }
 
 export interface QueueItem extends TrackInfo {
@@ -29,6 +62,7 @@ export interface ListenerProfile {
   nickname: string
   avatarId: string
   isActiveSpotifyDevice?: boolean
+  workStatus?: WorkStatus | null
 }
 
 export interface LeaderboardEntry {
@@ -39,6 +73,7 @@ export interface LeaderboardEntry {
 }
 
 export interface Leaderboard {
+  likesReceived: LeaderboardEntry[]
   requests: LeaderboardEntry[]
   votesCast: LeaderboardEntry[]
   skipVotes: LeaderboardEntry[]
@@ -49,6 +84,22 @@ export interface SkipVoter {
   nickname: string
   avatarId: string
 }
+
+export interface ChatMessage {
+  id: number
+  room: Room
+  sessionId: string
+  nickname: string
+  avatarId: string
+  text: string
+  createdAt: number
+  trackTitle?: string | null
+  trackArtist?: string | null
+}
+
+export const CHAT_MAX_LENGTH = 280
+export const CHAT_HISTORY_LIMIT = 1000
+export const CHAT_COOLDOWN_MS = 5_000
 
 export type PlaybackStatus = 'idle' | 'loading' | 'buffering' | 'playing' | 'error'
 
