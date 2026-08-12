@@ -1,42 +1,39 @@
 import { useCallback, useEffect, useState } from 'react'
-import { defaultSceneId, getScene, suggestSceneForHour } from '../lib/scenes'
+import { defaultSceneId, getScene } from '../lib/scenes'
 
 const SCENE_KEY = 'lofi_wfh_scene'
 const SCENE_DEFAULT_VERSION_KEY = 'lofi_wfh_scene_default_v'
-/** Bump when changing the default room background so returning visitors see the new still. */
-const SCENE_DEFAULT_VERSION = '2'
+/** Bump this string whenever you want all visitors to reset to the default Working From Home still. */
+const SCENE_DEFAULT_VERSION = '3'
 const LOW_POWER_KEY = 'lofi_wfh_low_power'
-const TIME_OF_DAY_KEY = 'lofi_wfh_tod_applied'
-const TIME_OF_DAY_VERSION = '1'
 
 function prefersReducedMotion(): boolean {
   return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+}
+
+function prefersReducedData(): boolean {
+  return (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData === true
+}
+
+function isMobile(): boolean {
+  return /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)
 }
 
 function resolveInitialLowPower(): boolean {
   const stored = localStorage.getItem(LOW_POWER_KEY)
   if (stored === 'true') return true
   if (stored === 'false') return false
-  if (prefersReducedMotion()) return true
-  return false
+  // Default to low-power on mobile, save-data, or reduced-motion
+  return prefersReducedMotion() || prefersReducedData() || isMobile()
 }
 
 function resolveInitialSceneId(): string {
   const version = localStorage.getItem(SCENE_DEFAULT_VERSION_KEY)
   if (version !== SCENE_DEFAULT_VERSION) {
+    // New version — reset everyone to Working From Home
     localStorage.setItem(SCENE_DEFAULT_VERSION_KEY, SCENE_DEFAULT_VERSION)
     localStorage.setItem(SCENE_KEY, defaultSceneId)
     return defaultSceneId
-  }
-
-  const todApplied = localStorage.getItem(TIME_OF_DAY_KEY)
-  if (todApplied !== TIME_OF_DAY_VERSION) {
-    const suggested = suggestSceneForHour()
-    if (getScene(suggested)) {
-      localStorage.setItem(TIME_OF_DAY_KEY, TIME_OF_DAY_VERSION)
-      localStorage.setItem(SCENE_KEY, suggested)
-      return suggested
-    }
   }
 
   const stored = localStorage.getItem(SCENE_KEY)
@@ -49,23 +46,26 @@ export function useBackground() {
   const [lowPowerMode, setLowPowerModeState] = useState(resolveInitialLowPower)
 
   useEffect(() => {
+    // Persist auto-detected low-power so the user can override it next visit
     if (localStorage.getItem(LOW_POWER_KEY) != null) return
-    if (prefersReducedMotion()) {
-      setLowPowerModeState(true)
+    const auto = prefersReducedMotion() || prefersReducedData() || isMobile()
+    if (auto) {
       localStorage.setItem(LOW_POWER_KEY, 'true')
-      return
-    }
-    const nav = navigator as Navigator & {
-      getBattery?: () => Promise<{ level: number; charging: boolean }>
-    }
-    if (!nav.getBattery) return
-    void nav.getBattery().then((battery) => {
-      if (localStorage.getItem(LOW_POWER_KEY) != null) return
-      if (!battery.charging && battery.level <= 0.2) {
-        setLowPowerModeState(true)
-        localStorage.setItem(LOW_POWER_KEY, 'true')
+    } else {
+      // Also check battery API for low-charge devices
+      const nav = navigator as Navigator & {
+        getBattery?: () => Promise<{ level: number; charging: boolean }>
       }
-    })
+      if (nav.getBattery) {
+        void nav.getBattery().then((battery) => {
+          if (localStorage.getItem(LOW_POWER_KEY) != null) return
+          if (!battery.charging && battery.level <= 0.2) {
+            setLowPowerModeState(true)
+            localStorage.setItem(LOW_POWER_KEY, 'true')
+          }
+        })
+      }
+    }
   }, [])
 
   const setSceneId = useCallback((id: string) => {
@@ -86,18 +86,12 @@ export function useBackground() {
     })
   }, [])
 
-  const applyTimeOfDayScene = useCallback(() => {
-    const suggested = suggestSceneForHour()
-    if (getScene(suggested)) setSceneId(suggested)
-  }, [setSceneId])
-
   return {
     sceneId,
     setSceneId,
     lowPowerMode,
     setLowPowerMode,
     toggleLowPowerMode,
-    applyTimeOfDayScene,
   }
 }
 

@@ -112,13 +112,8 @@ function SceneCard({
   lowPowerMode: boolean
   onSelect: () => void
 }) {
-  const previewUrl =
-    scene.kind === 'image'
-      ? scene.imageUrl
-      : lowPowerMode && scene.imageUrl
-        ? scene.imageUrl
-        : scene.videoUrl
-  const isVideo = scene.kind === 'video' && !(lowPowerMode && scene.imageUrl)
+  // Always use the still image for thumbnails — videos are loaded lazily only for the main background
+  const previewUrl = scene.imageUrl
 
   return (
     <button
@@ -129,16 +124,7 @@ function SceneCard({
       }`}
     >
       <div className="aspect-video w-full overflow-hidden bg-black/40">
-        {isVideo && scene.videoUrl ? (
-          <video
-            src={scene.videoUrl}
-            muted
-            loop
-            playsInline
-            autoPlay
-            className="h-full w-full object-cover"
-          />
-        ) : previewUrl ? (
+        {previewUrl ? (
           <img src={previewUrl} alt="" className="h-full w-full object-cover" draggable={false} />
         ) : null}
       </div>

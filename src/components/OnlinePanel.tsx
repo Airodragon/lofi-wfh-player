@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AvatarImage } from './Avatar'
 import type { ListenerProfile } from '../../shared/radio'
 
@@ -10,6 +10,14 @@ interface OnlinePanelProps {
 export function OnlinePanel({ listeners, currentSessionId }: OnlinePanelProps) {
   const [open, setOpen] = useState(false)
   const panelRef = useRef<HTMLDivElement>(null)
+
+  const sorted = useMemo(
+    () =>
+      [...listeners].sort((a, b) =>
+        a.nickname.localeCompare(b.nickname, undefined, { sensitivity: 'base' }),
+      ),
+    [listeners],
+  )
 
   useEffect(() => {
     if (!open) return
@@ -29,8 +37,8 @@ export function OnlinePanel({ listeners, currentSessionId }: OnlinePanelProps) {
     }
   }, [open])
 
-  const visible = listeners.slice(0, 3)
-  const overflow = listeners.length - visible.length
+  const visible = sorted.slice(0, 3)
+  const overflow = sorted.length - visible.length
 
   return (
     <div ref={panelRef} className="relative">
@@ -57,20 +65,20 @@ export function OnlinePanel({ listeners, currentSessionId }: OnlinePanelProps) {
           )}
         </span>
         <span className="tabular-nums text-white/70">
-          {listeners.length} online{overflow > 0 ? ` · +${overflow}` : ''}
+          {sorted.length} online{overflow > 0 ? ` · +${overflow}` : ''}
         </span>
       </button>
 
       {open && (
         <div className="glass-strong absolute left-0 top-full z-50 mt-2 w-[min(90vw,280px)] rounded-2xl p-3 shadow-2xl">
           <p className="mb-3 text-xs font-semibold text-white/80">
-            Listening now · {listeners.length}
+            Listening now · {sorted.length}
           </p>
-          {listeners.length === 0 ? (
+          {sorted.length === 0 ? (
             <p className="py-4 text-center text-xs text-white/45">You&apos;re the first one here</p>
           ) : (
             <ul className="max-h-64 space-y-1 overflow-y-auto">
-              {listeners.map((listener) => (
+              {sorted.map((listener) => (
                 <li
                   key={listener.sessionId}
                   className={`flex items-center gap-2.5 rounded-xl px-2 py-2 ${
@@ -89,9 +97,6 @@ export function OnlinePanel({ listeners, currentSessionId }: OnlinePanelProps) {
                         <span className="ml-1.5 text-[10px] text-white/40">(you)</span>
                       )}
                     </p>
-                    {listener.workStatus && (
-                      <p className="text-[10px] capitalize text-white/40">{listener.workStatus}</p>
-                    )}
                   </div>
                   {listener.isActiveSpotifyDevice ? (
                     <span

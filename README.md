@@ -13,12 +13,19 @@ Search still uses Spotify metadata on the server when Spotify credentials are co
 
 ## Features
 
-- Shared YouTube radio — everyone hears the same track
+- Shared YouTube radio — everyone hears the same track in sync
 - Optional Spotify room (env flag) with room picker + switch
 - No visitor login — tap once to start audio (browser autoplay policy)
 - Request songs — search Spotify, vote to bump tracks up the queue
-- Live online count in the top bar
-- Video/photo backgrounds with low-power mode
+- Vote to skip — majority of online listeners advances the track
+- Community likes rotation — when the queue is empty, liked songs play in rotation; default track plays only when both are empty
+- Chat with unread dot — 5-second cooldown; messages carry the current track context
+- Presence panel — live listener list with avatars, sorted A–Z
+- Room stats + Top Liked in the Leaderboard panel (trophy icon)
+- Scene picker — lo-fi videos and artistic stills; Working From Home is the default
+- Low-power mode — still images instead of video; auto-enabled on mobile, reduced-motion, and save-data
+- Background videos load lazily — only the current scene downloads on first visit
+- YouTube identity matching — requested track's title must match the played YouTube video; wrong-song plays return "No YouTube match" instead
 
 ## Owner setup (one time)
 
@@ -148,7 +155,7 @@ In local dev, Turnstile is skipped when keys are unset.
 | Frontend | **Vercel** | Static React app |
 | Backend | **Railway** | Express + WebSockets + SQLite |
 
-> **Note:** Background videos are ~65MB total. If Vercel rejects the deploy (size limit), host videos on a CDN or deploy everything on Railway only.
+> **Note:** Background videos are lazy-loaded; only the active scene downloads. The Vercel build no longer bundles all videos.
 
 ### 1. Deploy backend on Railway
 

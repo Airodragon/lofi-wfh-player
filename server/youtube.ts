@@ -3,6 +3,12 @@ import yts from 'yt-search'
 const YOUTUBE_API_KEY = process.env.YOUTUBE_API_KEY ?? ''
 const EARLY_ACCEPT_SCORE = 75
 const MIN_ACCEPT_SCORE = 20
+/**
+ * Minimum fraction of Spotify title tokens that must appear in the YouTube
+ * video title (or channel) for a candidate to be considered a valid identity
+ * match.  A value of 0.5 means at least half the title words must overlap.
+ */
+const IDENTITY_OVERLAP_THRESHOLD = 0.5
 
 export interface YoutubeMatch {
   videoId: string
@@ -25,6 +31,23 @@ interface YoutubeCandidate {
   durationMs: number
   title: string
   channel?: string
+}
+
+function normalizeText(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function tokenize(name: string): Set<string> {
+  const stop = new Set(['a', 'an', 'the', 'to', 'in', 'on', 'with', 'and', 'of', 'feat', 'ft'])
+  return new Set(
+    normalizeText(name)
+      .split(' ')
+      .filter((w) => w.length > 2 && !stop.has(w)),
+  )
 }
 
 /** Effect / bad-master uploads — never play these. */
@@ -62,6 +85,34 @@ function isJunkCandidate(candidate: YoutubeCandidate): boolean {
     return false
   }
   return JUNK_TITLE_RE.test(channel)
+}
+
+/**
+ * Hard identity check: at least IDENTITY_OVERLAP_THRESHOLD of the Spotify
+ * title's meaningful tokens must appear in the YouTube title or channel name.
+ * Returns false for candidates that are a clearly different song.
+ */
+function passesIdentityCheck(candidate: YoutubeCandidate, title: string, artist: string): boolean {
+  const ytText = `${candidate.title} ${candidate.channel ?? ''}`.toLowerCase()
+  const titleTokens = tokenize(title)
+  if (titleTokens.size === 0) return true // can't check — allow through
+
+  let matches = 0
+  for (const t of titleTokens) {
+    if (ytText.includes(t)) matches++
+  }
+  const titleOverlap = matches / titleTokens.size
+
+  // Also accept if the artist name clearly appears
+  const artistTokens = tokenize(artist)
+  let artistMatches = 0
+  for (const t of artistTokens) {
+    if (ytText.includes(t)) artistMatches++
+  }
+  const artistOverlap = artistTokens.size > 0 ? artistMatches / artistTokens.size : 0
+
+  // Pass if title overlaps sufficiently, OR if both title and artist partially overlap
+  return titleOverlap >= IDENTITY_OVERLAP_THRESHOLD || (titleOverlap >= 0.3 && artistOverlap >= 0.5)
 }
 
 function scoreCandidate(candidate: YoutubeCandidate, expectedDurationMs?: number): number {
@@ -110,16 +161,20 @@ function filterCandidates(candidates: YoutubeCandidate[]): YoutubeCandidate[] {
 
 function pickBestCandidate(
   candidates: YoutubeCandidate[],
+  title: string,
+  artist: string,
   expectedDurationMs?: number,
 ): { match: YoutubeMatch; score: number } | null {
   const clean = filterCandidates(candidates)
-  if (clean.length === 0) return null
+  // Hard-reject candidates that don't share title/artist tokens with the Spotify track
+  const identityFiltered = clean.filter((c) => passesIdentityCheck(c, title, artist))
+  if (identityFiltered.length === 0) return null
 
-  let best = clean[0]
+  let best = identityFiltered[0]
   let bestScore = scoreCandidate(best, expectedDurationMs)
 
-  for (let i = 1; i < clean.length; i++) {
-    const candidate = clean[i]
+  for (let i = 1; i < identityFiltered.length; i++) {
+    const candidate = identityFiltered[i]
     const candidateScore = scoreCandidate(candidate, expectedDurationMs)
     if (candidateScore > bestScore) {
       best = candidate
@@ -154,7 +209,7 @@ export async function findYoutubeVideo(
     const ytSearchCandidates = await searchViaYtSearch(query)
     candidates.push(...ytSearchCandidates)
 
-    const picked = pickBestCandidate(candidates, expectedDurationMs)
+    const picked = pickBestCandidate(candidates, title, artist, expectedDurationMs)
     if (!picked) continue
 
     if (picked.score > bestScore) {

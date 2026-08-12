@@ -22,7 +22,6 @@ export function useTheme() {
 export function useKeyboardShortcuts(handlers: {
   onNext: () => void
   onToggleFullscreen?: () => void
-  onToggleFocusMode?: () => void
 }) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -39,11 +38,6 @@ export function useKeyboardShortcuts(handlers: {
           if (e.metaKey || e.ctrlKey || e.altKey) return
           e.preventDefault()
           handlers.onToggleFullscreen?.()
-          break
-        case 'KeyH':
-          if (e.metaKey || e.ctrlKey || e.altKey) return
-          e.preventDefault()
-          handlers.onToggleFocusMode?.()
           break
       }
     }

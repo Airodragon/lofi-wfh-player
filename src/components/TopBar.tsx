@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { useClock } from '../hooks/useClock'
-import { useTheme } from '../hooks/useTheme'
 import { ScenePicker } from './ScenePicker'
 import { RequestPanel } from './RequestPanel'
 import { SyncIndicator } from './SyncIndicator'
@@ -9,11 +8,7 @@ import { ChatPanel } from './ChatPanel'
 import { LeaderboardPanel } from './LeaderboardPanel'
 import { AvatarImage } from './Avatar'
 import { NicknameModal } from './NicknameModal'
-import { ThemePicker } from './ThemePicker'
-import { FocusTimer } from './FocusTimer'
 import { ShareListeningButton } from './ShareListeningButton'
-import { WorkStatusControl } from './WorkStatusControl'
-import { PersonalHistoryPanel } from './PersonalHistoryPanel'
 import { MobileMoreSheet } from './MobileMoreSheet'
 import { useRadio } from '../context/RadioProvider'
 import type { Room } from '../../shared/radio'
@@ -26,13 +21,9 @@ interface TopBarProps {
   lowPowerMode: boolean
   onSceneChange: (id: string) => void
   onLowPowerChange: (enabled: boolean) => void
-  onApplyTimeOfDay?: () => void
   isFullscreen: boolean
   isFullscreenSupported: boolean
   onToggleFullscreen: () => void
-  focusMode: boolean
-  onToggleFocusMode: () => void
-  chromeVisible: boolean
 }
 
 export function TopBar({
@@ -42,42 +33,17 @@ export function TopBar({
   lowPowerMode,
   onSceneChange,
   onLowPowerChange,
-  onApplyTimeOfDay,
   isFullscreen,
   isFullscreenSupported,
   onToggleFullscreen,
-  focusMode,
-  onToggleFocusMode,
-  chromeVisible,
 }: TopBarProps) {
   const time = useClock()
-  const { theme, setTheme } = useTheme()
   const { state, connected, playbackStatus, playerConnected, sessionId, nickname, avatarId, fetchLeaderboard, refreshIdentity } =
     useRadio()
   const [showNickname, setShowNickname] = useState(false)
 
-  if (focusMode && !chromeVisible) {
-    return (
-      <header className="absolute top-0 right-0 z-[70] flex items-center gap-2 p-4">
-        <FocusTimer compact />
-        <button
-          type="button"
-          onClick={onToggleFocusMode}
-          className="glass rounded-full px-3 py-1.5 text-[11px] font-medium text-white/70"
-          title="Exit focus mode (H)"
-        >
-          Exit focus
-        </button>
-      </header>
-    )
-  }
-
   return (
-    <header
-      className={`absolute top-0 left-0 right-0 z-[70] flex flex-wrap items-center justify-between gap-2 px-4 py-4 text-white/90 transition-opacity duration-300 sm:flex-nowrap sm:gap-0 sm:px-6 sm:py-5 ${
-        focusMode && !chromeVisible ? 'pointer-events-none opacity-0' : 'opacity-100'
-      }`}
-    >
+    <header className="absolute top-0 left-0 right-0 z-[70] flex flex-wrap items-center justify-between gap-2 px-4 py-4 text-white/90 sm:flex-nowrap sm:gap-0 sm:px-6 sm:py-5">
       <div className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap sm:gap-3">
         <span className="hidden text-sm font-medium tracking-wide tabular-nums sm:inline">{time}</span>
         <span className="hidden rounded-full bg-red-500/15 px-2 py-0.5 text-[9px] font-bold uppercase tracking-widest text-red-200 ring-1 ring-red-400/20 md:inline">
@@ -102,17 +68,16 @@ export function TopBar({
           <OnlinePanel listeners={state.listeners} currentSessionId={sessionId} />
         )}
         {connected && <ChatPanel />}
-        <FocusTimer />
       </div>
 
-      <div className="hidden flex-col items-center gap-2 sm:flex">
+      {/* Scene picker — hidden on mobile; accessible via More sheet */}
+      <div className="hidden sm:block">
         <ScenePicker
           sceneId={sceneId}
           lowPowerMode={lowPowerMode}
           onSceneChange={onSceneChange}
           onLowPowerChange={onLowPowerChange}
         />
-        <ThemePicker theme={theme} onThemeChange={setTheme} />
       </div>
 
       <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap sm:gap-3">
@@ -126,29 +91,7 @@ export function TopBar({
           <span className="max-w-[7rem] truncate sm:max-w-[9rem]">{nickname}</span>
         </button>
 
-        <WorkStatusControl />
-        <PersonalHistoryPanel />
         <ShareListeningButton />
-
-        <button
-          type="button"
-          onClick={onToggleFocusMode}
-          className="glass hidden rounded-full px-2.5 py-1.5 text-xs font-medium text-white/80 transition hover:bg-white/10 sm:inline"
-          title="Focus mode (H) — hide chrome while you work"
-        >
-          {focusMode ? 'Focused' : 'Focus UI'}
-        </button>
-
-        {onApplyTimeOfDay && (
-          <button
-            type="button"
-            onClick={onApplyTimeOfDay}
-            className="glass hidden rounded-full px-2.5 py-1.5 text-[11px] font-medium text-white/60 transition hover:bg-white/10 md:inline"
-            title="Match scene to time of day"
-          >
-            Daytime
-          </button>
-        )}
 
         <div className="hidden sm:contents">
           <LeaderboardPanel room={room} sessionId={sessionId} fetchLeaderboard={fetchLeaderboard} />
@@ -173,25 +116,7 @@ export function TopBar({
             onSceneChange={onSceneChange}
             onLowPowerChange={onLowPowerChange}
           />
-          <ThemePicker theme={theme} onThemeChange={setTheme} />
           <LeaderboardPanel room={room} sessionId={sessionId} fetchLeaderboard={fetchLeaderboard} />
-          <WorkStatusControl alwaysShow />
-          <button
-            type="button"
-            onClick={onToggleFocusMode}
-            className="glass w-full rounded-full px-3 py-2 text-left text-xs text-white/80"
-          >
-            {focusMode ? 'Exit focus UI' : 'Enter focus UI'}
-          </button>
-          {onApplyTimeOfDay && (
-            <button
-              type="button"
-              onClick={onApplyTimeOfDay}
-              className="glass w-full rounded-full px-3 py-2 text-left text-xs text-white/80"
-            >
-              Match daytime scene
-            </button>
-          )}
           {onLeaveRoom && (
             <button
               type="button"

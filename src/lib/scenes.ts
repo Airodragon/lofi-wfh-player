@@ -64,17 +64,44 @@ const SCENE_LABELS: Record<string, string> = {
 const DEFAULT_SCENE_ID = 'art-working-from-home'
 const RESERVED_IMAGE_NAMES = new Set(['working from home'])
 
-const videoModules = import.meta.glob('../../assets/videos/*.mp4', {
-  eager: true,
+// Lazy map: path → () => Promise<string>
+// Using eager:false so video files are NOT bundled into the initial JS payload.
+// The URL is resolved on demand (scene change / first render of that scene).
+const videoModulesLazy = import.meta.glob('../../assets/videos/*.mp4', {
+  eager: false,
   query: '?url',
   import: 'default',
-}) as Record<string, string>
+}) as Record<string, () => Promise<string>>
 
+// Images remain eager because they are small and needed immediately for
+// scene thumbnails and the default WFH still on first paint.
 const imageModules = import.meta.glob('../../assets/image/*.{jpg,jpeg,png,webp}', {
   eager: true,
   query: '?url',
   import: 'default',
 }) as Record<string, string>
+
+/** Resolve a lazy video URL (returns cached value after first load). */
+const resolvedVideoUrls = new Map<string, string>()
+export async function resolveVideoUrl(path: string): Promise<string | null> {
+  const cached = resolvedVideoUrls.get(path)
+  if (cached) return cached
+  const loader = videoModulesLazy[path]
+  if (!loader) return null
+  try {
+    const url = await loader()
+    resolvedVideoUrls.set(path, url)
+    return url
+  } catch {
+    return null
+  }
+}
+
+// Build a synchronous path→basename map so we can construct Scene objects
+// without eagerly loading the video data.
+const videoModules: Record<string, string> = Object.fromEntries(
+  Object.keys(videoModulesLazy).map((path) => [path, path]),
+)
 
 const imageEntries = Object.entries(imageModules).map(([path, url]) => ({
   name: basename(path),
@@ -107,13 +134,14 @@ function findBestImage(videoName: string): string | null {
   return bestScore >= 15 ? bestUrl : fallback?.url ?? null
 }
 
-const videoScenes: Scene[] = Object.entries(videoModules).map(([path, videoUrl]) => {
+const videoScenes: Scene[] = Object.entries(videoModules).map(([path]) => {
   const name = basename(path)
   const id = normalize(name).replace(/\s+/g, '-')
   return {
     id,
     label: SCENE_LABELS[id] ?? titleCase(name),
-    videoUrl,
+    // videoUrl stores the module path; BackgroundMedia resolves it lazily via resolveVideoUrl()
+    videoUrl: path,
     imageUrl: findBestImage(name),
     kind: 'video' as const,
   }
@@ -144,18 +172,6 @@ export const scenes: Scene[] = [...videoScenes, ...imageOnlyScenes].sort((a, b) 
 export const defaultSceneId =
   scenes.find((s) => s.id === DEFAULT_SCENE_ID)?.id ?? scenes[0]?.id ?? ''
 
-/** Soft time-of-day scene suggestions for atmosphere without forcing a change. */
-export function suggestSceneForHour(hour = new Date().getHours()): string {
-  const night = scenes.find((s) => /night|midnight|city-night|train/.test(s.id))
-  const morning = scenes.find((s) => /morning|dawn|rooftop|mornign/.test(s.id))
-  const rain = scenes.find((s) => /rain|study/.test(s.id))
-  const sunset = scenes.find((s) => /sunset|mountain/.test(s.id))
-
-  if (hour >= 5 && hour < 11) return morning?.id ?? defaultSceneId
-  if (hour >= 11 && hour < 17) return rain?.id ?? defaultSceneId
-  if (hour >= 17 && hour < 21) return sunset?.id ?? defaultSceneId
-  return night?.id ?? defaultSceneId
-}
 
 export function getScene(id: string): Scene | undefined {
   return scenes.find((s) => s.id === id)

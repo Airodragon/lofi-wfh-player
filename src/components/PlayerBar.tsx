@@ -1,9 +1,9 @@
 import { useRadio } from '../context/RadioProvider'
 import { ProgressBar } from './ProgressBar'
 import { AvatarImage } from './Avatar'
-import { recordPersonalHistory } from './PersonalHistoryPanel'
 
-export function PlayerBar({ focusDimmed = false }: { focusDimmed?: boolean }) {
+
+export function PlayerBar() {
   const {
     state,
     localPosition,
@@ -49,25 +49,11 @@ export function PlayerBar({ focusDimmed = false }: { focusDimmed?: boolean }) {
       void unlikeTrack()
       return
     }
-    void likeTrack().then((result) => {
-      if (result.ok && track) {
-        recordPersonalHistory({
-          spotifyUri: track.spotifyUri,
-          title: track.title,
-          artist: track.artist,
-          albumArt: track.albumArt,
-          kind: 'liked',
-        })
-      }
-    })
+    void likeTrack()
   }
 
   return (
-    <footer
-      className={`absolute bottom-0 left-0 right-0 z-20 flex justify-center px-4 pb-6 transition-opacity duration-300 ${
-        focusDimmed ? 'opacity-90' : 'opacity-100'
-      }`}
-    >
+    <footer className="absolute bottom-0 left-0 right-0 z-20 flex justify-center px-4 pb-6">
       <div className="glass-strong flex w-full max-w-3xl items-center gap-4 rounded-2xl px-4 py-3 shadow-2xl sm:rounded-full sm:px-5 sm:py-4">
         <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-xl bg-white/10 sm:h-14 sm:w-14 sm:rounded-2xl">
           {isInitialLoad ? (

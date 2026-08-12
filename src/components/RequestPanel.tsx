@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { SearchResult } from '../../shared/radio'
 import { useRadio } from '../context/RadioProvider'
 import { InlineFeedback } from './InlineFeedback'
-import { recordPersonalHistory } from './PersonalHistoryPanel'
+
 
 type RequestFeedback =
   | { variant: 'success'; title: string; detail: string }
@@ -112,16 +112,6 @@ export function RequestPanel() {
     try {
       const result = await requestTrack(uri)
       if (result.ok) {
-        const track = results.find((t) => t.spotifyUri === uri)
-        if (track) {
-          recordPersonalHistory({
-            spotifyUri: track.spotifyUri,
-            title: track.title,
-            artist: track.artist,
-            albumArt: track.albumArt,
-            kind: 'requested',
-          })
-        }
         setFeedback({
           variant: 'success',
           title: result.message === 'playing' ? 'Playing next' : 'Added to the queue',

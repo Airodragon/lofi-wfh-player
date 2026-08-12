@@ -1,5 +1,5 @@
-import { useEffect, useRef } from 'react'
-import { getScene } from '../lib/scenes'
+import { useEffect, useRef, useState } from 'react'
+import { getScene, resolveVideoUrl } from '../lib/scenes'
 
 interface BackgroundMediaProps {
   sceneId: string
@@ -9,10 +9,27 @@ interface BackgroundMediaProps {
 export function BackgroundMedia({ sceneId, lowPowerMode }: BackgroundMediaProps) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const scene = getScene(sceneId)
+  // Resolved video URL (loaded lazily when the scene is a video and not in low-power mode)
+  const [resolvedVideoUrl, setResolvedVideoUrl] = useState<string | null>(null)
+
+  // Resolve the video URL lazily when needed
+  useEffect(() => {
+    if (lowPowerMode || scene?.kind !== 'video' || !scene.videoUrl) {
+      setResolvedVideoUrl(null)
+      return
+    }
+    let cancelled = false
+    void resolveVideoUrl(scene.videoUrl).then((url) => {
+      if (!cancelled) setResolvedVideoUrl(url)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [sceneId, lowPowerMode, scene?.kind, scene?.videoUrl])
 
   useEffect(() => {
     const video = videoRef.current
-    if (!video || lowPowerMode || !scene?.videoUrl) return
+    if (!video || lowPowerMode || !resolvedVideoUrl) return
 
     video.muted = true
     video.defaultMuted = true
@@ -27,15 +44,15 @@ export function BackgroundMedia({ sceneId, lowPowerMode }: BackgroundMediaProps)
     }
 
     play()
-  }, [sceneId, lowPowerMode, scene?.videoUrl])
+  }, [sceneId, lowPowerMode, resolvedVideoUrl])
 
   if (!scene) {
     return <div className="absolute inset-0 bg-[#0a0a0a]" />
   }
 
-  const showImage = scene.kind === 'image' || (lowPowerMode && scene.imageUrl)
+  const showImage = scene.kind === 'image' || (lowPowerMode && scene.imageUrl) || !resolvedVideoUrl
   const imageSrc = scene.imageUrl
-  const isStill = scene.kind === 'image'
+  const isStill = scene.kind === 'image' || !resolvedVideoUrl
 
   return (
     <div className="absolute inset-0 overflow-hidden bg-[#1a1210]">
@@ -66,10 +83,10 @@ export function BackgroundMedia({ sceneId, lowPowerMode }: BackgroundMediaProps)
             draggable={false}
           />
         )
-      ) : scene.videoUrl ? (
+      ) : resolvedVideoUrl ? (
         <video
           ref={videoRef}
-          key={scene.videoUrl}
+          key={resolvedVideoUrl}
           autoPlay
           loop
           muted
@@ -77,7 +94,7 @@ export function BackgroundMedia({ sceneId, lowPowerMode }: BackgroundMediaProps)
           disablePictureInPicture
           preload="auto"
           className="absolute inset-0 h-full w-full object-cover object-center"
-          src={scene.videoUrl}
+          src={resolvedVideoUrl}
         />
       ) : null}
 
