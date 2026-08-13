@@ -18,6 +18,21 @@ let playlistCache: Array<{
 }> = []
 let playlistIndexByRoom = new Map<Room, number>()
 
+const SEARCH_CACHE_TTL_MS = 60_000
+const spotifySearchCache = new Map<
+  string,
+  {
+    expiresAt: number
+    results: Array<{
+      spotifyUri: string
+      title: string
+      artist: string
+      albumArt: string | null
+      durationMs: number
+    }>
+  }
+>()
+
 export function isSpotifyConfigured(): boolean {
   return Boolean(CLIENT_ID && REFRESH_TOKEN)
 }
@@ -77,7 +92,16 @@ async function spotifyFetch(path: string): Promise<Response> {
 }
 
 export async function searchTracks(query: string) {
-  const params = new URLSearchParams({ q: query, type: 'track', limit: '8' })
+  const trimmed = query.trim()
+  if (!trimmed) return []
+
+  const cacheKey = trimmed.toLowerCase()
+  const cached = spotifySearchCache.get(cacheKey)
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.results
+  }
+
+  const params = new URLSearchParams({ q: trimmed, type: 'track', limit: '8' })
   const response = await spotifyFetch(`/search?${params}`)
   if (!response.ok) throw new Error('Spotify search failed')
 
@@ -93,13 +117,20 @@ export async function searchTracks(query: string) {
     }
   }
 
-  return data.tracks.items.map((t) => ({
+  const results = data.tracks.items.map((t) => ({
     spotifyUri: t.uri,
     title: t.name,
     artist: t.artists.map((a) => a.name).join(', '),
     albumArt: t.album.images[0]?.url ?? null,
     durationMs: t.duration_ms,
   }))
+
+  spotifySearchCache.set(cacheKey, {
+    expiresAt: Date.now() + SEARCH_CACHE_TTL_MS,
+    results,
+  })
+
+  return results
 }
 
 export async function loadPlaylistTracks(): Promise<void> {

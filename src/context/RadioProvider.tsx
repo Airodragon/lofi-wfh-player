@@ -41,7 +41,9 @@ interface RadioContextValue {
   connected: boolean
   error: string | null
   search: (q: string) => Promise<SearchResult[]>
-  requestTrack: (spotifyUri: string) => Promise<{ ok: boolean; error?: string; message?: string }>
+  requestTrack: (
+    track: Pick<SearchResult, 'spotifyUri' | 'title' | 'artist' | 'albumArt' | 'durationMs' | 'youtubeVideoId'>,
+  ) => Promise<{ ok: boolean; error?: string; message?: string }>
   vote: (requestId: number) => Promise<{ ok: boolean; error?: string }>
   voteSkip: () => Promise<{ ok: boolean; error?: string; skipped?: boolean }>
   likeTrack: () => Promise<{ ok: boolean; error?: string }>
@@ -465,17 +467,22 @@ export function RadioProvider({ room, children }: { room: Room; children: ReactN
   }, [fetchState, fetchPresence, sendPresence, sendHeartbeat])
 
   const search = useCallback(async (q: string) => {
-    const res = await authFetch(`/api/search?q=${encodeURIComponent(q)}`)
+    const res = await authFetch(`/api/search?q=${encodeURIComponent(q)}&room=${encodeURIComponent(room)}`)
     if (!res.ok) throw new Error('Search failed')
     return res.json() as Promise<SearchResult[]>
-  }, [])
+  }, [room])
 
   const requestTrack = useCallback(
-    async (spotifyUri: string) => {
+    async (track: Pick<SearchResult, 'spotifyUri' | 'title' | 'artist' | 'albumArt' | 'durationMs' | 'youtubeVideoId'>) => {
       const res = await authFetch('/api/request', {
         method: 'POST',
         body: JSON.stringify({
-          spotifyUri,
+          spotifyUri: track.spotifyUri,
+          youtubeVideoId: track.youtubeVideoId,
+          title: track.title,
+          artist: track.artist,
+          albumArt: track.albumArt,
+          durationMs: track.durationMs,
           room,
           nickname: getDisplayNickname(),
           avatarId: getAvatarId(),

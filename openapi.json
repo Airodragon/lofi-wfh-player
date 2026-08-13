@@ -1,0 +1,1696 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Lo-Fi WFH Radio API",
+    "version": "1.0.0",
+    "description": "REST + WebSocket API for the Lo-Fi WFH shared radio player.\n\nAll HTTP routes are prefixed with `/api`. The WebSocket endpoint is `/api/live`.\n\n## Authentication\nVisitors complete a one-time Cloudflare Turnstile challenge via `POST /api/session` and receive a signed Bearer token valid for 7 days. Pass it as `Authorization: Bearer <token>` on every protected route.\n\nSome actions (request, vote, skip, like, unlike, Spotify device management) additionally require an **active WebSocket connection** in the target room — the server enforces presence before accepting these mutations.\n\n## Rooms\nTwo rooms are supported: `youtube` (always on) and `spotify` (opt-in, requires `SPOTIFY_ROOM_ENABLED=true` on the server and `VITE_SPOTIFY_ROOM_ENABLED=true` on the frontend). The `room` query / body parameter is required on every room-scoped call.\n\n## External services (server-side only)\nSpotify Web API, YouTube Data API v3, and Cloudflare Turnstile are called server-side; they are not proxied through these endpoints and have their own public specs.",
+    "contact": {
+      "name": "Lo-Fi WFH",
+      "url": "https://github.com/your-repo/lofi-wfh"
+    },
+    "license": {
+      "name": "MIT"
+    }
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:3001",
+      "description": "Local Express backend (PORT env var, default 3001)"
+    },
+    {
+      "url": "http://127.0.0.1:5173",
+      "description": "Local Vite dev server (proxies /api → :3001, including WebSocket)"
+    },
+    {
+      "url": "https://your-api.northflank.app",
+      "description": "Production backend on Northflank (set VITE_API_URL to this origin)"
+    }
+  ],
+  "security": [],
+  "tags": [
+    {
+      "name": "Health",
+      "description": "Server liveness check"
+    },
+    {
+      "name": "Spec",
+      "description": "OpenAPI spec endpoint"
+    },
+    {
+      "name": "Session",
+      "description": "Session creation and verification. Sessions are HMAC-signed tokens with a 7-day TTL. Session mint is IP-rate-limited (15 per hour) via Cloudflare Turnstile."
+    },
+    {
+      "name": "Radio",
+      "description": "Public radio state — no authentication required"
+    },
+    {
+      "name": "Queue",
+      "description": "Song requests, voting, and skip — require a valid session and an active WebSocket connection in the room"
+    },
+    {
+      "name": "Social",
+      "description": "Like / unlike tracks and chat history — require a valid session"
+    },
+    {
+      "name": "Leaderboard",
+      "description": "Leaderboard and top-liked stats — no authentication required"
+    },
+    {
+      "name": "Spotify",
+      "description": "Spotify Web Playback SDK device management — Spotify room only, require a valid session and active WebSocket"
+    },
+    {
+      "name": "WebSocket",
+      "description": "Live bidirectional radio channel. Connect with `ws(s)://{host}/api/live?room=youtube|spotify`. The first message must be an `auth` envelope within 10 seconds or the connection is closed with code 4001. All subsequent mutations (presence, heartbeat, chat, work status) are sent over this channel."
+    }
+  ],
+  "paths": {
+    "/api/health": {
+      "get": {
+        "tags": ["Health"],
+        "operationId": "getHealth",
+        "summary": "Server health check",
+        "description": "Always returns `{ ok: true }`. No authentication required. Used by Northflank health checks and uptime monitors.",
+        "responses": {
+          "200": {
+            "description": "Server is up",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HealthResponse" },
+                "example": { "ok": true }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/openapi.json": {
+      "get": {
+        "tags": ["Spec"],
+        "operationId": "getOpenapiSpec",
+        "summary": "OpenAPI 3.0.3 spec",
+        "description": "Returns this spec file as JSON. No authentication required. Point Swagger UI at this URL.",
+        "responses": {
+          "200": {
+            "description": "OpenAPI spec",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "description": "OpenAPI 3.0.3 document" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/session": {
+      "post": {
+        "tags": ["Session"],
+        "operationId": "mintSession",
+        "summary": "Create a new session",
+        "description": "Verifies the Cloudflare Turnstile token and mints a signed HMAC-SHA256 Bearer token valid for 7 days.\n\n**Rate limit:** 15 mints per IP per hour (`Retry-After` header on 429).\n\nIn local dev, if `TURNSTILE_SECRET_KEY` is not set the check is skipped — pass any non-empty string (or `\"dev-bypass\"`) as `turnstileToken`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/MintSessionRequest" },
+              "example": { "turnstileToken": "0.abc123xyz" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Session created",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MintSessionResponse" },
+                "example": {
+                  "sessionId": "a1b2c3d4-e5f6-4789-abcd-ef1234567890",
+                  "token": "eyJzZXNzaW9uSWQiOi...base64url.hmac",
+                  "expiresAt": 1754900000000
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Turnstile verification failed",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "error": "Verification failed — please try again" }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/session/verify": {
+      "get": {
+        "tags": ["Session"],
+        "operationId": "verifySession",
+        "summary": "Verify an existing session token",
+        "description": "Returns `{ ok: true, sessionId }` if the Bearer token is valid and not expired. Returns `401` otherwise. Used on app reload to skip Turnstile.",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Token is valid",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/VerifySessionResponse" },
+                "example": {
+                  "ok": true,
+                  "sessionId": "a1b2c3d4-e5f6-4789-abcd-ef1234567890"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/state": {
+      "get": {
+        "tags": ["Radio"],
+        "operationId": "getState",
+        "summary": "Get current radio state",
+        "description": "Returns the full `RadioState` snapshot for the room: now-playing track, playback position, queue, online count, skip votes, and listener list. No authentication required.",
+        "parameters": [
+          { "$ref": "#/components/parameters/roomQuery" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Radio state",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RadioState" },
+                "example": {
+                  "room": "youtube",
+                  "nowPlaying": {
+                    "spotifyUri": "spotify:track:3n3Ppam7vgaVa1iaRUIOKE",
+                    "title": "Clair de Lune",
+                    "artist": "Claude Debussy",
+                    "albumArt": "https://i.scdn.co/image/ab67616d0000b2730a3d5432",
+                    "durationMs": 299000,
+                    "youtubeVideoId": "CvFH_6DNRCY",
+                    "requesterNickname": "Dreamy Fox",
+                    "requesterAvatarId": "07",
+                    "likeCount": 3,
+                    "likeable": true,
+                    "stationSource": "request"
+                  },
+                  "startedAt": 1754850000000,
+                  "positionMs": 45200,
+                  "paused": false,
+                  "queue": [
+                    {
+                      "id": 42,
+                      "spotifyUri": "spotify:track:6rqhFgbbKwnb9MLmUQDhG6",
+                      "title": "Gymnopédie No.1",
+                      "artist": "Erik Satie",
+                      "albumArt": "https://i.scdn.co/image/ab67616d0000b273abc",
+                      "durationMs": 186000,
+                      "youtubeVideoId": "S-Xm7s9eGxU",
+                      "votes": 2,
+                      "requesterNickname": "Chill Owl",
+                      "requesterAvatarId": "12"
+                    }
+                  ],
+                  "onlineCount": 5,
+                  "listeners": [
+                    {
+                      "sessionId": "a1b2c3d4-e5f6-4789-abcd-ef1234567890",
+                      "nickname": "Dreamy Fox",
+                      "avatarId": "07",
+                      "workStatus": "focusing"
+                    }
+                  ],
+                  "skipVoteCount": 1,
+                  "skipVoteThreshold": 3,
+                  "activeSpotifySessionId": null
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRoom"
+          }
+        }
+      }
+    },
+    "/api/presence": {
+      "get": {
+        "tags": ["Radio"],
+        "operationId": "getPresence",
+        "summary": "Get online listener count and profiles",
+        "description": "Lightweight snapshot of online count and listener profiles. Polled every 15 seconds by the client as a heartbeat fallback. No authentication required.",
+        "parameters": [
+          { "$ref": "#/components/parameters/roomQuery" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Presence snapshot",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PresenceResponse" },
+                "example": {
+                  "onlineCount": 5,
+                  "listeners": [
+                    {
+                      "sessionId": "a1b2c3d4-e5f6-4789-abcd-ef1234567890",
+                      "nickname": "Dreamy Fox",
+                      "avatarId": "07",
+                      "workStatus": "focusing"
+                    }
+                  ],
+                  "skipVoteThreshold": 3
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRoom"
+          }
+        }
+      }
+    },
+    "/api/search": {
+      "get": {
+        "tags": ["Queue"],
+        "operationId": "searchTracks",
+        "summary": "Search for tracks to request",
+        "description": "Room-aware search. For `youtube`, searches YouTube and returns video title/channel/thumbnail (WYSIWYG). For `spotify`, searches Spotify's catalog.\n\n**Rate limit:** 30 searches per session per minute.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "description": "Search query (artist, title, or free text)",
+            "schema": { "type": "string", "minLength": 1, "example": "clair de lune" }
+          },
+          {
+            "name": "room",
+            "in": "query",
+            "required": true,
+            "description": "Room to search for (`youtube` = YouTube search, `spotify` = Spotify search)",
+            "schema": { "$ref": "#/components/schemas/Room" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Search results",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/SearchResult" }
+                },
+                "example": [
+                  {
+                    "spotifyUri": "youtube:dQw4w9WgXcQ",
+                    "youtubeVideoId": "dQw4w9WgXcQ",
+                    "title": "Clair de Lune",
+                    "artist": "Artist - Topic",
+                    "albumArt": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+                    "durationMs": 299000
+                  }
+                ]
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/request": {
+      "post": {
+        "tags": ["Queue"],
+        "operationId": "requestTrack",
+        "summary": "Request a track",
+        "description": "Adds a track to the room's request queue. For the `youtube` room, pass `youtubeVideoId` (from search) — that exact video plays. For `spotify`, pass `spotifyUri`.\n\n**Live-session required:** the requester must have an active WebSocket connection.\n\n**Cooldown:** 3 minutes between requests per session.\n\nIf the queue is empty and only filler is playing, the track starts immediately and `message` is `\"playing\"`; otherwise it is `\"queued\"`.",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RequestTrackBody" },
+              "example": {
+                "spotifyUri": "youtube:dQw4w9WgXcQ",
+                "youtubeVideoId": "dQw4w9WgXcQ",
+                "title": "Clair de Lune",
+                "artist": "Artist - Topic",
+                "albumArt": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+                "durationMs": 299000,
+                "room": "youtube",
+                "nickname": "Dreamy Fox",
+                "avatarId": "07"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Track queued or now playing",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RequestTrackResponse" },
+                "examples": {
+                  "queued": {
+                    "summary": "Added to queue",
+                    "value": { "ok": true, "requestId": 42, "message": "queued" }
+                  },
+                  "playing": {
+                    "summary": "Started playing immediately (queue was empty)",
+                    "value": { "ok": true, "requestId": 43, "message": "playing" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error or invalid room",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "examples": {
+                  "missingField": { "value": { "error": "spotifyUri or youtubeVideoId, nickname, and avatarId required" } },
+                  "invalidAvatar": { "value": { "error": "Invalid avatar" } },
+                  "invalidRoom": { "value": { "error": "Invalid room" } }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/LiveSessionRequired" },
+          "429": {
+            "description": "Request rejected — cooldown, duplicate, or recently played",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "examples": {
+                  "cooldown": { "value": { "error": "Wait 142s before requesting again" } },
+                  "currentlyPlaying": { "value": { "error": "currently_playing" } },
+                  "alreadyInQueue": { "value": { "error": "already_in_queue" } },
+                  "recentlyPlayed": { "value": { "error": "recently_played:12" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/vote": {
+      "post": {
+        "tags": ["Queue"],
+        "operationId": "voteTrack",
+        "summary": "Upvote a queued track",
+        "description": "Increments the vote count for a queued request. Tracks with more votes bubble to the top. Each session can vote once per queued track.\n\n**Live-session required.**",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/VoteBody" },
+              "example": {
+                "requestId": 42,
+                "room": "youtube",
+                "nickname": "Dreamy Fox",
+                "avatarId": "07"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Vote recorded",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OkResponse" },
+                "example": { "ok": true }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ValidationError" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/LiveSessionRequired" },
+          "409": {
+            "description": "Already voted for this track",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "error": "already_voted" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/vote-skip": {
+      "post": {
+        "tags": ["Queue"],
+        "operationId": "voteSkip",
+        "summary": "Vote to skip the current track",
+        "description": "Casts a skip vote for the currently playing track. Once the vote count reaches `skipVoteThreshold` (50% of online listeners, minimum 1), the track is immediately skipped and all clients receive a `skipped` WebSocket message.\n\n**Live-session required.**\n\n**Listen-first:** the session must have been connected for at least 30 seconds before voting to skip.\n\n**Cooldown:** 5 minutes between skip votes per session.",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/VoteSkipBody" },
+              "example": {
+                "room": "youtube",
+                "nickname": "Dreamy Fox",
+                "avatarId": "07"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Vote recorded or skip triggered",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/VoteSkipResponse" },
+                "examples": {
+                  "voted": {
+                    "summary": "Vote counted, threshold not yet reached",
+                    "value": { "ok": true, "skipped": false }
+                  },
+                  "skipped": {
+                    "summary": "Threshold reached — track skipped",
+                    "value": {
+                      "ok": true,
+                      "skipped": true,
+                      "skippedBy": [
+                        { "sessionId": "a1b2c3d4-e5f6-4789-abcd-ef1234567890", "nickname": "Dreamy Fox", "avatarId": "07" },
+                        { "sessionId": "b2c3d4e5-f6a7-4890-bcde-f01234567891", "nickname": "Chill Owl", "avatarId": "12" }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ValidationError" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Live session required or listen-first rule not met",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "examples": {
+                  "liveRequired": { "value": { "error": "Active connection required — stay on the page and try again" } },
+                  "listenFirst": { "value": { "error": "Listen for 30s before voting to skip" } }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already voted or in cooldown",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "examples": {
+                  "alreadyVoted": { "value": { "error": "already_voted_skip" } },
+                  "cooldown": { "value": { "error": "Wait 287s before skipping again" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/like": {
+      "get": {
+        "tags": ["Social"],
+        "operationId": "getLikeStatus",
+        "summary": "Check whether the session has liked the current track",
+        "description": "Returns `{ liked: true }` if the authenticated session has already liked the currently playing track in this room.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/roomQuery" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Like status",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LikeStatusResponse" },
+                "examples": {
+                  "liked": { "value": { "liked": true } },
+                  "notLiked": { "value": { "liked": false } }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRoom" },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      },
+      "post": {
+        "tags": ["Social"],
+        "operationId": "likeTrack",
+        "summary": "Like the currently playing track",
+        "description": "Records a like for the current track in this room. Increments the track's global like counter and writes to the requester's personal stats.\n\n**Live-session required.**\n\nThe default YouTube filler track (`stationSource: default`) is not likeable.",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RoomBody" },
+              "example": { "room": "youtube" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Like recorded",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LikeResponse" },
+                "example": { "ok": true, "likeCount": 4 }
+              }
+            }
+          },
+          "400": {
+            "description": "Nothing playing or track is not likeable",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "examples": {
+                  "nothingPlaying": { "value": { "error": "nothing_playing" } },
+                  "notLikeable": { "value": { "error": "not_likeable" } }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/LiveSessionRequired" },
+          "409": {
+            "description": "Already liked this track",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "error": "already_liked" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/unlike": {
+      "post": {
+        "tags": ["Social"],
+        "operationId": "unlikeTrack",
+        "summary": "Unlike the currently playing track",
+        "description": "Removes the session's like for the current track.\n\n**Live-session required.**",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RoomBody" },
+              "example": { "room": "youtube" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Unlike recorded",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LikeResponse" },
+                "example": { "ok": true, "likeCount": 3 }
+              }
+            }
+          },
+          "400": {
+            "description": "Nothing playing",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "error": "nothing_playing" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/LiveSessionRequired" },
+          "409": {
+            "description": "Track was not liked",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "error": "not_liked" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chat": {
+      "get": {
+        "tags": ["Social"],
+        "operationId": "getChatHistory",
+        "summary": "Get chat message history",
+        "description": "Returns the most recent chat messages for the room (up to 1000). Used on WebSocket connect to hydrate the chat panel.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/roomQuery" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Chat history",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ChatHistoryResponse" },
+                "example": {
+                  "messages": [
+                    {
+                      "id": 101,
+                      "room": "youtube",
+                      "sessionId": "a1b2c3d4-e5f6-4789-abcd-ef1234567890",
+                      "nickname": "Dreamy Fox",
+                      "avatarId": "07",
+                      "text": "love this track 🎵",
+                      "createdAt": 1754850100000,
+                      "trackTitle": "Clair de Lune",
+                      "trackArtist": "Claude Debussy"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRoom" },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/leaderboard": {
+      "get": {
+        "tags": ["Leaderboard"],
+        "operationId": "getLeaderboard",
+        "summary": "Get leaderboard stats",
+        "description": "Returns per-session counts for likes received on requested tracks, number of requests made, votes cast, and skip votes. No authentication required.",
+        "parameters": [
+          { "$ref": "#/components/parameters/roomQuery" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Leaderboard",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Leaderboard" },
+                "example": {
+                  "likesReceived": [
+                    { "sessionId": "a1b2c3d4-e5f6-4789-abcd-ef1234567890", "nickname": "Dreamy Fox", "avatarId": "07", "count": 12 }
+                  ],
+                  "requests": [
+                    { "sessionId": "a1b2c3d4-e5f6-4789-abcd-ef1234567890", "nickname": "Dreamy Fox", "avatarId": "07", "count": 5 }
+                  ],
+                  "votesCast": [
+                    { "sessionId": "b2c3d4e5-f6a7-4890-bcde-f01234567891", "nickname": "Chill Owl", "avatarId": "12", "count": 8 }
+                  ],
+                  "skipVotes": [
+                    { "sessionId": "c3d4e5f6-a7b8-4901-cdef-012345678902", "nickname": "Velvet Bear", "avatarId": "21", "count": 2 }
+                  ]
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRoom" }
+        }
+      }
+    },
+    "/api/top-liked": {
+      "get": {
+        "tags": ["Leaderboard"],
+        "operationId": "getTopLiked",
+        "summary": "Get top liked tracks",
+        "description": "Returns tracks ordered by total like count. No authentication required.",
+        "parameters": [
+          { "$ref": "#/components/parameters/roomQuery" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Top liked tracks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/TopLikedTrack" }
+                },
+                "example": [
+                  {
+                    "spotifyUri": "spotify:track:3n3Ppam7vgaVa1iaRUIOKE",
+                    "title": "Clair de Lune",
+                    "artist": "Claude Debussy",
+                    "albumArt": "https://i.scdn.co/image/ab67616d0000b2730a3d5432",
+                    "likes": 12
+                  }
+                ]
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRoom" }
+        }
+      }
+    },
+    "/api/token": {
+      "get": {
+        "tags": ["Spotify"],
+        "operationId": "getSpotifyToken",
+        "summary": "Get a Spotify access token for the Web Playback SDK",
+        "description": "Returns a short-lived Spotify access token obtained via the server-side refresh token. Called by the Spotify Web Playback SDK's `getOAuthToken` callback.\n\n**Spotify room only** (`room=spotify`). If the Spotify room is disabled, returns `400`.\n\n**Rate limit:** 10 tokens per session per hour.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "room",
+            "in": "query",
+            "required": true,
+            "description": "Must be `spotify`",
+            "schema": { "type": "string", "enum": ["spotify"], "example": "spotify" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Spotify access token",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SpotifyTokenResponse" },
+                "example": { "access_token": "BQCm...XyZ" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRoom" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/LiveSessionRequired" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/register-device": {
+      "post": {
+        "tags": ["Spotify"],
+        "operationId": "registerDevice",
+        "summary": "Register a Spotify Web Playback SDK device",
+        "description": "Registers the browser's Spotify Connect device ID. The first registering device becomes the active playback device; subsequent ones are backup listeners. If this device becomes active, the server immediately pushes the current track to it.\n\n**Spotify room only. Live-session required.**",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RegisterDeviceBody" },
+              "example": { "deviceId": "abc123def456...", "room": "spotify" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Device registered",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RegisterDeviceResponse" },
+                "examples": {
+                  "active": { "summary": "This device is the active player", "value": { "ok": true, "active": true } },
+                  "backup": { "summary": "Backup listener", "value": { "ok": true, "active": false } }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ValidationError" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/LiveSessionRequired" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/sync-device": {
+      "post": {
+        "tags": ["Spotify"],
+        "operationId": "syncDevice",
+        "summary": "Sync this device to the current radio playback",
+        "description": "Asks the server to push the current track and position to this session's registered Spotify Connect device. Called when the SDK detects drift.\n\n**Spotify room only. Live-session required.**",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RoomBodySpotify" },
+              "example": { "room": "spotify" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sync result",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SyncDeviceResponse" },
+                "examples": {
+                  "synced": { "value": { "ok": true, "synced": true } },
+                  "skipped": { "value": { "ok": true, "synced": false } }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRoom" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/LiveSessionRequired" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/unregister-device": {
+      "post": {
+        "tags": ["Spotify"],
+        "operationId": "unregisterDevice",
+        "summary": "Unregister the Spotify device for this session",
+        "description": "Removes this session's Spotify Connect device. If it was the active device, the server promotes the next backup listener. Called with `keepalive: true` on page unload so it fires even after the tab closes.\n\n**Spotify room only.**",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RoomBodySpotify" },
+              "example": { "room": "spotify" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Device unregistered",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OkResponse" },
+                "example": { "ok": true }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRoom" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/live": {
+      "get": {
+        "tags": ["WebSocket"],
+        "operationId": "liveWebSocket",
+        "summary": "Live radio WebSocket channel",
+        "description": "Upgrade this HTTP GET to a WebSocket connection. In production use `wss://`; in dev use `ws://`.\n\n**Connect URL:** `ws(s)://{host}/api/live?room=youtube|spotify`\n\nThe `room` parameter is required. An invalid or disabled room results in the connection being closed immediately.\n\n---\n\n## Authentication handshake\n\nThe first message sent by the client **must** be an `auth` envelope within **10 seconds**:\n```json\n{ \"type\": \"auth\", \"token\": \"<bearer-token>\" }\n```\nOn success the server replies:\n```json\n{ \"type\": \"auth_ok\", \"data\": { \"sessionId\": \"<uuid>\" } }\n```\nOn failure the connection is closed with code `4001` and reason `\"Invalid session\"` or `\"Authentication timeout\"`.\n\n---\n\n## Client → server messages (after auth)\n\n| `type` | Purpose | Key fields |\n|---|---|---|\n| `presence` | Register/update display name and work status | `sessionId`, `nickname`, `avatarId`, `workStatus?` |\n| `heartbeat` | Keep presence alive every 5 s | same as presence |\n| `work_status` | Update focus/break/afk indicator | `workStatus` (`\"focusing\"\\|\"break\"\\|\"afk\"\\|null`) |\n| `chat_send` | Send a chat message (max 280 chars, 5 s cooldown) | `sessionId`, `nickname`, `avatarId`, `text` |\n\n---\n\n## Server → client messages\n\n| `type` | When sent | `data` schema |\n|---|---|---|\n| `auth_ok` | After successful auth | `{ sessionId }` |\n| `state` | Track change, queue update, vote | `RadioState` |\n| `presence` | Listener joins/leaves, nickname change | `{ onlineCount, listeners, skipVoteThreshold }` |\n| `skipped` | Track skipped by vote | `{ voters: SkipVoter[] }` |\n| `presence_moment` | Request / bump / skip toast | `PresenceMoment` |\n| `chat_message` | New chat message broadcast | `ChatMessage` |\n| `chat_error` | Chat send failed | `{ error: \"cooldown\"\\|\"invalid\"\\|\"empty\", retryAfterSec? }` |\n\n---\n\n### Reconnect strategy\nThe client reconnects after 3 s on unexpected close. On reconnect it re-sends `auth`, then re-fetches state, presence, and chat history via HTTP.",
+        "x-websocket": true,
+        "parameters": [
+          { "$ref": "#/components/parameters/roomQuery" }
+        ],
+        "responses": {
+          "101": {
+            "description": "Switching Protocols — WebSocket upgrade successful"
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRoom"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "HMAC",
+        "description": "7-day signed session token obtained from `POST /api/session`. Pass as `Authorization: Bearer <token>`."
+      }
+    },
+    "parameters": {
+      "roomQuery": {
+        "name": "room",
+        "in": "query",
+        "required": true,
+        "description": "Radio room identifier. `spotify` is only available when `SPOTIFY_ROOM_ENABLED=true`.",
+        "schema": { "$ref": "#/components/schemas/Room" }
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "Missing or invalid Bearer token",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+            "examples": {
+              "missing": { "value": { "error": "Authentication required" } },
+              "invalid": { "value": { "error": "Invalid or expired session" } }
+            }
+          }
+        }
+      },
+      "LiveSessionRequired": {
+        "description": "Session token is valid but the session has no active WebSocket connection in this room",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+            "example": { "error": "Active connection required — stay on the page and try again" }
+          }
+        }
+      },
+      "InvalidRoom": {
+        "description": "Missing, invalid, or disabled room parameter",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+            "example": { "error": "Invalid room" }
+          }
+        }
+      },
+      "ValidationError": {
+        "description": "Request body validation failed",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+            "examples": {
+              "missingField": { "value": { "error": "requestId, nickname, and avatarId required" } },
+              "invalidNickname": { "value": { "error": "Nickname contains invalid characters" } },
+              "invalidAvatar": { "value": { "error": "Invalid avatar" } }
+            }
+          }
+        }
+      },
+      "RateLimited": {
+        "description": "Rate limit exceeded",
+        "headers": {
+          "Retry-After": {
+            "description": "Seconds to wait before retrying",
+            "schema": { "type": "integer", "example": 47 }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+            "example": { "error": "Rate limit exceeded — try again in 47s" }
+          }
+        }
+      },
+      "InternalError": {
+        "description": "Unexpected server error",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+            "example": { "error": "Internal server error" }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Room": {
+        "type": "string",
+        "enum": ["youtube", "spotify"],
+        "description": "Radio room. `youtube` is always available. `spotify` requires `SPOTIFY_ROOM_ENABLED=true`.",
+        "example": "youtube"
+      },
+      "WorkStatus": {
+        "type": "string",
+        "enum": ["focusing", "break", "afk"],
+        "description": "Listener's current work status shown in the online panel.",
+        "example": "focusing"
+      },
+      "StationSource": {
+        "type": "string",
+        "enum": ["request", "community_likes", "default", "autopilot"],
+        "description": "How a non-requested track entered now-playing."
+      },
+      "AvatarId": {
+        "type": "string",
+        "pattern": "^(0[1-9]|[12][0-9]|3[0-6])$",
+        "minLength": 2,
+        "maxLength": 2,
+        "description": "Zero-padded avatar index 01–36 corresponding to `/avatars/avatar-{id}.svg`.",
+        "example": "07"
+      },
+      "Nickname": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 20,
+        "pattern": "^[\\w\\s-]+$",
+        "description": "Display name. 1–20 characters. Letters, numbers, spaces, and hyphens only.",
+        "example": "Dreamy Fox"
+      },
+      "SpotifyUri": {
+        "type": "string",
+        "pattern": "^spotify:track:[A-Za-z0-9]+$",
+        "description": "Spotify track URI.",
+        "example": "spotify:track:3n3Ppam7vgaVa1iaRUIOKE"
+      },
+      "TrackInfo": {
+        "type": "object",
+        "required": ["spotifyUri", "title", "artist", "albumArt", "durationMs", "youtubeVideoId"],
+        "properties": {
+          "spotifyUri": { "$ref": "#/components/schemas/SpotifyUri" },
+          "title": { "type": "string", "example": "Clair de Lune" },
+          "artist": { "type": "string", "example": "Claude Debussy" },
+          "albumArt": {
+            "type": "string",
+            "format": "uri",
+            "nullable": true,
+            "example": "https://i.scdn.co/image/ab67616d0000b2730a3d5432"
+          },
+          "durationMs": { "type": "integer", "minimum": 0, "example": 299000 },
+          "youtubeVideoId": { "type": "string", "nullable": true, "example": "CvFH_6DNRCY" },
+          "requesterNickname": { "type": "string", "nullable": true, "example": "Dreamy Fox" },
+          "requesterAvatarId": { "$ref": "#/components/schemas/AvatarId" },
+          "likeCount": { "type": "integer", "minimum": 0, "example": 3 },
+          "likeable": {
+            "type": "boolean",
+            "description": "False for the default YouTube filler track.",
+            "example": true
+          },
+          "stationSource": { "$ref": "#/components/schemas/StationSource" }
+        }
+      },
+      "QueueItem": {
+        "allOf": [
+          { "$ref": "#/components/schemas/TrackInfo" },
+          {
+            "type": "object",
+            "required": ["id", "votes"],
+            "properties": {
+              "id": { "type": "integer", "description": "Queue entry ID used in `POST /api/vote`.", "example": 42 },
+              "votes": { "type": "integer", "minimum": 0, "example": 2 }
+            }
+          }
+        ]
+      },
+      "ListenerProfile": {
+        "type": "object",
+        "required": ["sessionId", "nickname", "avatarId"],
+        "properties": {
+          "sessionId": { "type": "string", "format": "uuid", "example": "a1b2c3d4-e5f6-4789-abcd-ef1234567890" },
+          "nickname": { "$ref": "#/components/schemas/Nickname" },
+          "avatarId": { "$ref": "#/components/schemas/AvatarId" },
+          "isActiveSpotifyDevice": {
+            "type": "boolean",
+            "description": "True when this listener is the active Spotify Connect device.",
+            "example": false
+          },
+          "workStatus": {
+            "allOf": [{ "$ref": "#/components/schemas/WorkStatus" }],
+            "nullable": true
+          }
+        }
+      },
+      "RadioState": {
+        "type": "object",
+        "required": ["room", "nowPlaying", "startedAt", "positionMs", "paused", "queue", "onlineCount", "listeners", "skipVoteCount", "skipVoteThreshold", "activeSpotifySessionId"],
+        "properties": {
+          "room": { "$ref": "#/components/schemas/Room" },
+          "nowPlaying": {
+            "allOf": [{ "$ref": "#/components/schemas/TrackInfo" }],
+            "nullable": true
+          },
+          "startedAt": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true,
+            "description": "Unix ms timestamp when the current track started.",
+            "example": 1754850000000
+          },
+          "positionMs": {
+            "type": "integer",
+            "nullable": true,
+            "description": "Computed playback position in milliseconds at the time of the response.",
+            "example": 45200
+          },
+          "paused": { "type": "boolean", "example": false },
+          "queue": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/QueueItem" }
+          },
+          "onlineCount": { "type": "integer", "minimum": 0, "example": 5 },
+          "listeners": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ListenerProfile" }
+          },
+          "skipVoteCount": { "type": "integer", "minimum": 0, "example": 1 },
+          "skipVoteThreshold": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Number of skip votes needed to skip. Equals ceil(onlineCount × 0.5), minimum 1.",
+            "example": 3
+          },
+          "activeSpotifySessionId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Session ID of the active Spotify Connect device, or null for the YouTube room.",
+            "example": null
+          }
+        }
+      },
+      "PresenceResponse": {
+        "type": "object",
+        "required": ["onlineCount", "listeners", "skipVoteThreshold"],
+        "properties": {
+          "onlineCount": { "type": "integer", "minimum": 0, "example": 5 },
+          "listeners": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ListenerProfile" }
+          },
+          "skipVoteThreshold": { "type": "integer", "minimum": 1, "example": 3 }
+        }
+      },
+      "SearchResult": {
+        "type": "object",
+        "required": ["spotifyUri", "title", "artist", "albumArt", "durationMs"],
+        "properties": {
+          "spotifyUri": {
+            "type": "string",
+            "description": "Spotify URI, or synthetic `youtube:VIDEO_ID` for YouTube-room results.",
+            "example": "youtube:dQw4w9WgXcQ"
+          },
+          "youtubeVideoId": {
+            "type": "string",
+            "description": "Present for YouTube-room search results (exact video that will play).",
+            "example": "dQw4w9WgXcQ"
+          },
+          "title": { "type": "string", "example": "Clair de Lune" },
+          "artist": { "type": "string", "description": "Artist name, or YouTube channel for YouTube results.", "example": "Artist - Topic" },
+          "albumArt": {
+            "type": "string",
+            "format": "uri",
+            "nullable": true,
+            "example": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
+          },
+          "durationMs": { "type": "integer", "minimum": 0, "example": 299000 }
+        }
+      },
+      "ChatMessage": {
+        "type": "object",
+        "required": ["id", "room", "sessionId", "nickname", "avatarId", "text", "createdAt"],
+        "properties": {
+          "id": { "type": "integer", "example": 101 },
+          "room": { "$ref": "#/components/schemas/Room" },
+          "sessionId": { "type": "string", "format": "uuid", "example": "a1b2c3d4-e5f6-4789-abcd-ef1234567890" },
+          "nickname": { "$ref": "#/components/schemas/Nickname" },
+          "avatarId": { "$ref": "#/components/schemas/AvatarId" },
+          "text": {
+            "type": "string",
+            "maxLength": 280,
+            "description": "Chat message text (max 280 characters).",
+            "example": "love this track 🎵"
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms timestamp.",
+            "example": 1754850100000
+          },
+          "trackTitle": {
+            "type": "string",
+            "nullable": true,
+            "description": "Title of the track playing when the message was sent.",
+            "example": "Clair de Lune"
+          },
+          "trackArtist": {
+            "type": "string",
+            "nullable": true,
+            "example": "Claude Debussy"
+          }
+        }
+      },
+      "LeaderboardEntry": {
+        "type": "object",
+        "required": ["sessionId", "nickname", "avatarId", "count"],
+        "properties": {
+          "sessionId": { "type": "string", "format": "uuid", "example": "a1b2c3d4-e5f6-4789-abcd-ef1234567890" },
+          "nickname": { "$ref": "#/components/schemas/Nickname" },
+          "avatarId": { "$ref": "#/components/schemas/AvatarId" },
+          "count": { "type": "integer", "minimum": 0, "example": 12 }
+        }
+      },
+      "Leaderboard": {
+        "type": "object",
+        "required": ["likesReceived", "requests", "votesCast", "skipVotes"],
+        "properties": {
+          "likesReceived": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/LeaderboardEntry" },
+            "description": "Listeners whose requested tracks received the most likes."
+          },
+          "requests": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/LeaderboardEntry" },
+            "description": "Listeners who requested the most tracks."
+          },
+          "votesCast": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/LeaderboardEntry" },
+            "description": "Listeners who cast the most queue upvotes."
+          },
+          "skipVotes": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/LeaderboardEntry" },
+            "description": "Listeners who cast the most skip votes."
+          }
+        }
+      },
+      "TopLikedTrack": {
+        "type": "object",
+        "required": ["spotifyUri", "title", "artist", "albumArt", "likes"],
+        "properties": {
+          "spotifyUri": { "$ref": "#/components/schemas/SpotifyUri" },
+          "title": { "type": "string", "example": "Clair de Lune" },
+          "artist": { "type": "string", "example": "Claude Debussy" },
+          "albumArt": {
+            "type": "string",
+            "format": "uri",
+            "nullable": true,
+            "example": "https://i.scdn.co/image/ab67616d0000b2730a3d5432"
+          },
+          "likes": { "type": "integer", "minimum": 0, "example": 12 }
+        }
+      },
+      "SkipVoter": {
+        "type": "object",
+        "required": ["sessionId", "nickname", "avatarId"],
+        "properties": {
+          "sessionId": { "type": "string", "format": "uuid", "example": "a1b2c3d4-e5f6-4789-abcd-ef1234567890" },
+          "nickname": { "$ref": "#/components/schemas/Nickname" },
+          "avatarId": { "$ref": "#/components/schemas/AvatarId" }
+        }
+      },
+      "PresenceMoment": {
+        "type": "object",
+        "required": ["id", "kind", "nickname", "detail", "createdAt"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Unique moment ID (e.g. `request-1754850000000-ab3xz`).",
+            "example": "request-1754850000000-ab3xz"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["request", "bump", "skip"],
+            "description": "What triggered this moment."
+          },
+          "nickname": { "$ref": "#/components/schemas/Nickname" },
+          "avatarId": { "$ref": "#/components/schemas/AvatarId" },
+          "detail": {
+            "type": "string",
+            "description": "Track title for request/bump; \"Track skipped by the room\" for skip.",
+            "example": "Clair de Lune"
+          },
+          "createdAt": { "type": "integer", "format": "int64", "example": 1754850000000 }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": { "type": "string", "example": "Invalid room" }
+        }
+      },
+      "OkResponse": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": { "type": "boolean", "enum": [true] }
+        }
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": { "type": "boolean", "enum": [true] }
+        }
+      },
+      "MintSessionRequest": {
+        "type": "object",
+        "required": ["turnstileToken"],
+        "properties": {
+          "turnstileToken": {
+            "type": "string",
+            "description": "Cloudflare Turnstile response token from the widget. In local dev without `TURNSTILE_SECRET_KEY` any non-empty string is accepted.",
+            "example": "0.abc123xyz"
+          }
+        }
+      },
+      "MintSessionResponse": {
+        "type": "object",
+        "required": ["sessionId", "token", "expiresAt"],
+        "properties": {
+          "sessionId": { "type": "string", "format": "uuid", "example": "a1b2c3d4-e5f6-4789-abcd-ef1234567890" },
+          "token": {
+            "type": "string",
+            "description": "HMAC-signed Bearer token. Store in localStorage under key `lofi_wfh_token`.",
+            "example": "eyJzZXNzaW9uSWQiOi...base64url.hmac"
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms expiry timestamp (now + 7 days).",
+            "example": 1754900000000
+          }
+        }
+      },
+      "VerifySessionResponse": {
+        "type": "object",
+        "required": ["ok", "sessionId"],
+        "properties": {
+          "ok": { "type": "boolean", "enum": [true] },
+          "sessionId": { "type": "string", "format": "uuid", "example": "a1b2c3d4-e5f6-4789-abcd-ef1234567890" }
+        }
+      },
+      "RequestTrackBody": {
+        "type": "object",
+        "required": ["room", "nickname", "avatarId"],
+        "properties": {
+          "spotifyUri": {
+            "type": "string",
+            "description": "Required for Spotify room. For YouTube room, usually `youtube:VIDEO_ID` from search.",
+            "example": "youtube:dQw4w9WgXcQ"
+          },
+          "youtubeVideoId": {
+            "type": "string",
+            "description": "Required for YouTube room — the exact video to queue.",
+            "example": "dQw4w9WgXcQ"
+          },
+          "title": { "type": "string", "description": "Optional display title (from search) to skip metadata refetch." },
+          "artist": { "type": "string", "description": "Optional artist/channel (from search)." },
+          "albumArt": { "type": "string", "nullable": true, "description": "Optional thumbnail URL (from search)." },
+          "durationMs": { "type": "integer", "description": "Optional duration from search." },
+          "room": { "$ref": "#/components/schemas/Room" },
+          "nickname": { "$ref": "#/components/schemas/Nickname" },
+          "avatarId": { "$ref": "#/components/schemas/AvatarId" }
+        }
+      },
+      "RequestTrackResponse": {
+        "type": "object",
+        "required": ["ok", "requestId", "message"],
+        "properties": {
+          "ok": { "type": "boolean", "enum": [true] },
+          "requestId": { "type": "integer", "example": 42 },
+          "message": {
+            "type": "string",
+            "enum": ["playing", "queued"],
+            "description": "`playing` if the track started immediately (queue was empty / filler playing); `queued` if added to the queue."
+          }
+        }
+      },
+      "VoteBody": {
+        "type": "object",
+        "required": ["requestId", "room", "nickname", "avatarId"],
+        "properties": {
+          "requestId": { "type": "integer", "description": "ID from `QueueItem.id` or `RequestTrackResponse.requestId`.", "example": 42 },
+          "room": { "$ref": "#/components/schemas/Room" },
+          "nickname": { "$ref": "#/components/schemas/Nickname" },
+          "avatarId": { "$ref": "#/components/schemas/AvatarId" }
+        }
+      },
+      "VoteSkipBody": {
+        "type": "object",
+        "required": ["room", "nickname", "avatarId"],
+        "properties": {
+          "room": { "$ref": "#/components/schemas/Room" },
+          "nickname": { "$ref": "#/components/schemas/Nickname" },
+          "avatarId": { "$ref": "#/components/schemas/AvatarId" }
+        }
+      },
+      "VoteSkipResponse": {
+        "type": "object",
+        "required": ["ok", "skipped"],
+        "properties": {
+          "ok": { "type": "boolean", "enum": [true] },
+          "skipped": { "type": "boolean", "description": "True if skip threshold was reached and track was skipped." },
+          "skippedBy": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/SkipVoter" },
+            "description": "Present only when `skipped: true`."
+          }
+        }
+      },
+      "RoomBody": {
+        "type": "object",
+        "required": ["room"],
+        "properties": {
+          "room": { "$ref": "#/components/schemas/Room" }
+        }
+      },
+      "RoomBodySpotify": {
+        "type": "object",
+        "required": ["room"],
+        "properties": {
+          "room": {
+            "type": "string",
+            "enum": ["spotify"],
+            "description": "Must be `spotify`.",
+            "example": "spotify"
+          }
+        }
+      },
+      "LikeStatusResponse": {
+        "type": "object",
+        "required": ["liked"],
+        "properties": {
+          "liked": { "type": "boolean", "example": false }
+        }
+      },
+      "LikeResponse": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": { "type": "boolean", "enum": [true] },
+          "likeCount": { "type": "integer", "minimum": 0, "example": 4 }
+        }
+      },
+      "ChatHistoryResponse": {
+        "type": "object",
+        "required": ["messages"],
+        "properties": {
+          "messages": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": { "$ref": "#/components/schemas/ChatMessage" }
+          }
+        }
+      },
+      "SpotifyTokenResponse": {
+        "type": "object",
+        "required": ["access_token"],
+        "properties": {
+          "access_token": { "type": "string", "description": "Short-lived Spotify access token.", "example": "BQCm...XyZ" }
+        }
+      },
+      "RegisterDeviceBody": {
+        "type": "object",
+        "required": ["deviceId", "room"],
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Spotify Connect device ID from the Web Playback SDK `ready` event.",
+            "example": "abc123def456ghi789"
+          },
+          "room": {
+            "type": "string",
+            "enum": ["spotify"],
+            "example": "spotify"
+          }
+        }
+      },
+      "RegisterDeviceResponse": {
+        "type": "object",
+        "required": ["ok", "active"],
+        "properties": {
+          "ok": { "type": "boolean", "enum": [true] },
+          "active": {
+            "type": "boolean",
+            "description": "True if this device became the active Spotify Connect playback device."
+          }
+        }
+      },
+      "SyncDeviceResponse": {
+        "type": "object",
+        "required": ["ok", "synced"],
+        "properties": {
+          "ok": { "type": "boolean", "enum": [true] },
+          "synced": {
+            "type": "boolean",
+            "description": "True if the server issued a Spotify play command to this device."
+          }
+        }
+      },
+      "WsAuthMessage": {
+        "type": "object",
+        "description": "First message client must send after WebSocket connect (within 10 s).",
+        "required": ["type", "token"],
+        "properties": {
+          "type": { "type": "string", "enum": ["auth"] },
+          "token": { "type": "string", "description": "Bearer token from `POST /api/session`." }
+        },
+        "example": { "type": "auth", "token": "eyJzZXNzaW9uSWQiOi...base64url.hmac" }
+      },
+      "WsPresenceMessage": {
+        "type": "object",
+        "description": "Register or update the listener's display name and work status.",
+        "required": ["type", "sessionId", "nickname", "avatarId"],
+        "properties": {
+          "type": { "type": "string", "enum": ["presence"] },
+          "sessionId": { "type": "string", "format": "uuid" },
+          "nickname": { "$ref": "#/components/schemas/Nickname" },
+          "avatarId": { "$ref": "#/components/schemas/AvatarId" },
+          "workStatus": {
+            "allOf": [{ "$ref": "#/components/schemas/WorkStatus" }],
+            "nullable": true
+          }
+        },
+        "example": { "type": "presence", "sessionId": "a1b2c3d4-...", "nickname": "Dreamy Fox", "avatarId": "07", "workStatus": "focusing" }
+      },
+      "WsHeartbeatMessage": {
+        "type": "object",
+        "description": "Keep-alive sent every 5 seconds. Same shape as presence.",
+        "required": ["type", "sessionId", "nickname", "avatarId"],
+        "properties": {
+          "type": { "type": "string", "enum": ["heartbeat"] },
+          "sessionId": { "type": "string", "format": "uuid" },
+          "nickname": { "$ref": "#/components/schemas/Nickname" },
+          "avatarId": { "$ref": "#/components/schemas/AvatarId" },
+          "workStatus": {
+            "allOf": [{ "$ref": "#/components/schemas/WorkStatus" }],
+            "nullable": true
+          }
+        },
+        "example": { "type": "heartbeat", "sessionId": "a1b2c3d4-...", "nickname": "Dreamy Fox", "avatarId": "07", "workStatus": null }
+      },
+      "WsWorkStatusMessage": {
+        "type": "object",
+        "description": "Update focus status without a full presence message.",
+        "required": ["type", "workStatus"],
+        "properties": {
+          "type": { "type": "string", "enum": ["work_status"] },
+          "workStatus": {
+            "allOf": [{ "$ref": "#/components/schemas/WorkStatus" }],
+            "nullable": true
+          }
+        },
+        "example": { "type": "work_status", "workStatus": "break" }
+      },
+      "WsChatSendMessage": {
+        "type": "object",
+        "description": "Send a chat message. Max 280 chars, 5 s per-session cooldown.",
+        "required": ["type", "sessionId", "nickname", "avatarId", "text"],
+        "properties": {
+          "type": { "type": "string", "enum": ["chat_send"] },
+          "sessionId": { "type": "string", "format": "uuid" },
+          "nickname": { "$ref": "#/components/schemas/Nickname" },
+          "avatarId": { "$ref": "#/components/schemas/AvatarId" },
+          "text": { "type": "string", "maxLength": 280, "example": "love this track 🎵" }
+        }
+      },
+      "WsAuthOkMessage": {
+        "type": "object",
+        "description": "Server → client: authentication succeeded.",
+        "required": ["type", "data"],
+        "properties": {
+          "type": { "type": "string", "enum": ["auth_ok"] },
+          "data": {
+            "type": "object",
+            "required": ["sessionId"],
+            "properties": {
+              "sessionId": { "type": "string", "format": "uuid" }
+            }
+          }
+        },
+        "example": { "type": "auth_ok", "data": { "sessionId": "a1b2c3d4-e5f6-4789-abcd-ef1234567890" } }
+      },
+      "WsStateMessage": {
+        "type": "object",
+        "description": "Server → client: full radio state update (track change, queue vote, etc.).",
+        "required": ["type", "data"],
+        "properties": {
+          "type": { "type": "string", "enum": ["state"] },
+          "data": { "$ref": "#/components/schemas/RadioState" }
+        }
+      },
+      "WsPresenceBroadcast": {
+        "type": "object",
+        "description": "Server → client: listener joined, left, or changed nickname/status.",
+        "required": ["type", "data"],
+        "properties": {
+          "type": { "type": "string", "enum": ["presence"] },
+          "data": { "$ref": "#/components/schemas/PresenceResponse" }
+        }
+      },
+      "WsSkippedMessage": {
+        "type": "object",
+        "description": "Server → client: current track was skip-voted by enough listeners.",
+        "required": ["type", "data"],
+        "properties": {
+          "type": { "type": "string", "enum": ["skipped"] },
+          "data": {
+            "type": "object",
+            "required": ["voters"],
+            "properties": {
+              "voters": {
+                "type": "array",
+                "items": { "$ref": "#/components/schemas/SkipVoter" }
+              }
+            }
+          }
+        }
+      },
+      "WsPresenceMomentMessage": {
+        "type": "object",
+        "description": "Server → client: a notable social action (request, bump, skip) for the toast overlay.",
+        "required": ["type", "data"],
+        "properties": {
+          "type": { "type": "string", "enum": ["presence_moment"] },
+          "data": { "$ref": "#/components/schemas/PresenceMoment" }
+        }
+      },
+      "WsChatMessage": {
+        "type": "object",
+        "description": "Server → client: new chat message broadcast to all room members.",
+        "required": ["type", "data"],
+        "properties": {
+          "type": { "type": "string", "enum": ["chat_message"] },
+          "data": { "$ref": "#/components/schemas/ChatMessage" }
+        }
+      },
+      "WsChatErrorMessage": {
+        "type": "object",
+        "description": "Server → client: the previous `chat_send` was rejected.",
+        "required": ["type", "data"],
+        "properties": {
+          "type": { "type": "string", "enum": ["chat_error"] },
+          "data": {
+            "type": "object",
+            "required": ["error"],
+            "properties": {
+              "error": {
+                "type": "string",
+                "enum": ["cooldown", "invalid", "empty"],
+                "description": "`cooldown` — rate limited; `invalid` — bad nickname/avatar; `empty` — blank text after sanitization."
+              },
+              "retryAfterSec": {
+                "type": "integer",
+                "description": "Seconds until the cooldown expires. Present only when `error` is `\"cooldown\"`.",
+                "example": 3
+              }
+            }
+          }
+        },
+        "example": { "type": "chat_error", "data": { "error": "cooldown", "retryAfterSec": 3 } }
+      }
+    }
+  }
+}

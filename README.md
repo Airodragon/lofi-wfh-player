@@ -9,14 +9,14 @@ A full-screen lo-fi focus player with **shared radio** — visitors open the sit
 | **YouTube** (default) | YouTube IFrame | Works with VPN; YouTube Premium does **not** unlock richer embed audio |
 | **Spotify** (opt-in) | Web Playback SDK | Best quality; owner needs Premium; turn VPN **off** |
 
-Search still uses Spotify metadata on the server when Spotify credentials are configured.
+YouTube room search is **native YouTube** (what you pick is what plays). Spotify room search uses the Spotify API.
 
 ## Features
 
 - Shared YouTube radio — everyone hears the same track in sync
 - Optional Spotify room (env flag) with room picker + switch
 - No visitor login — tap once to start audio (browser autoplay policy)
-- Request songs — search Spotify, vote to bump tracks up the queue
+- Request songs — YouTube room searches YouTube (WYSIWYG); Spotify room searches Spotify; vote to bump tracks up the queue
 - Vote to skip — majority of online listeners advances the track
 - Community likes rotation — when the queue is empty, liked songs play in rotation; default track plays only when both are empty
 - Chat with unread dot — 5-second cooldown; messages carry the current track context
@@ -25,7 +25,7 @@ Search still uses Spotify metadata on the server when Spotify credentials are co
 - Scene picker — lo-fi videos and artistic stills; Working From Home is the default
 - Low-power mode — still images instead of video; auto-enabled on mobile, reduced-motion, and save-data
 - Background videos load lazily — only the current scene downloads on first visit
-- YouTube identity matching — requested track's title must match the played YouTube video; wrong-song plays return "No YouTube match" instead
+- YouTube identity matching — community likes / autopilot still match Spotify metadata to YouTube; user requests in the YouTube room pick the video directly
 
 ## Owner setup (one time)
 
@@ -134,9 +134,11 @@ The API uses **signed session tokens** (no user accounts). Visitors complete a o
 ### Required for production
 
 ```env
-# Backend (Railway)
+# Backend (Northflank)
 SESSION_SECRET=           # openssl rand -hex 32
 TURNSTILE_SECRET_KEY=     # Cloudflare Turnstile secret
+TURSO_DATABASE_URL=       # libsql://… from Turso
+TURSO_AUTH_TOKEN=
 
 # Frontend (Vercel)
 VITE_TURNSTILE_SITE_KEY=  # Cloudflare Turnstile site key
@@ -146,22 +148,35 @@ Create a Turnstile widget at [Cloudflare Dashboard](https://dash.cloudflare.com/
 
 In local dev, Turnstile is skipped when keys are unset.
 
-## Deploy (Vercel + Railway)
+## Deploy (Vercel + Northflank + Turso)
 
-**Vercel alone won't work** — this app needs a always-on Node server with WebSockets and SQLite. Use:
+**Vercel alone won't work** — this app needs an always-on Node server with WebSockets. Persistence lives in Turso so redeploys never wipe likes/leaderboard.
 
 | Part | Platform | Why |
 |------|----------|-----|
 | Frontend | **Vercel** | Static React app |
-| Backend | **Railway** | Express + WebSockets + SQLite |
+| Backend | **Northflank** (free Developer Sandbox) | Express + WebSockets, always-on |
+| Database | **Turso** (free tier) | Hosted SQLite; survives every redeploy |
 
-> **Note:** Background videos are lazy-loaded; only the active scene downloads. The Vercel build no longer bundles all videos.
+Step-by-step: [scripts/deploy-northflank.md](scripts/deploy-northflank.md)
 
-### 1. Deploy backend on Railway
+### 1. Turso database
+
+```bash
+turso auth login
+turso db create lofi-wfh
+turso db show lofi-wfh --url
+turso db tokens create lofi-wfh
+```
+
+Set `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` on the API service.
+
+### 2. Deploy backend on Northflank
 
 1. Push this repo to GitHub
-2. Create a project at [railway.app](https://railway.app) → **Deploy from GitHub**
-3. Add environment variables:
+2. Create a combined service from the repo (Dockerfile at repo root)
+3. Public port `3001` (or match `PORT`)
+4. Add environment variables:
 
 ```env
 SPOTIFY_CLIENT_ID=
@@ -170,27 +185,28 @@ SPOTIFY_REFRESH_TOKEN=
 SPOTIFY_PLAYLIST_ID=
 SPOTIFY_ROOM_ENABLED=false
 NODE_ENV=production
+PORT=3001
 SESSION_SECRET=
 TURNSTILE_SECRET_KEY=
 ALLOWED_ORIGINS=https://your-app.vercel.app
+TURSO_DATABASE_URL=libsql://…
+TURSO_AUTH_TOKEN=
 YOUTUBE_API_KEY=
 ```
 
-4. Generate a public domain in Railway (e.g. `https://lofi-wfh-production.up.railway.app`)
-5. Confirm health check: `https://your-railway-url/api/health`
+5. Confirm health: `https://your-northflank-url/api/health`
+6. Logs should show `Radio DB: libsql://…`
 
-Run `npm run auth:spotify` locally first to get `SPOTIFY_REFRESH_TOKEN`, then paste it into Railway.
+Run `npm run auth:spotify` locally first to get `SPOTIFY_REFRESH_TOKEN`.
 
-**Optional:** Add a [Railway volume](https://docs.railway.app/guides/volumes) mounted at `/app/data` so the queue DB survives redeploys.
-
-### 2. Deploy frontend on Vercel
+### 3. Deploy frontend on Vercel
 
 1. Import the same GitHub repo at [vercel.com](https://vercel.com)
 2. Framework preset: **Vite**
 3. Add environment variables:
 
 ```env
-VITE_API_URL=https://your-railway-url.up.railway.app
+VITE_API_URL=https://your-northflank-url
 VITE_SITE_URL=https://your-app.vercel.app
 VITE_TURNSTILE_SITE_KEY=
 # VITE_SPOTIFY_ROOM_ENABLED=true   # only if enabling Spotify room
@@ -202,19 +218,19 @@ VITE_TURNSTILE_SITE_KEY=
 
 `vercel.json` is already configured for SPA routing.
 
-### 3. Update Spotify Dashboard
+### 4. Update Spotify Dashboard
 
 No redirect URI changes needed for visitors — playback uses your server refresh token.
 
-### 4. Update Railway CORS
+### 5. CORS
 
-After Vercel gives you a URL, set Railway's `ALLOWED_ORIGINS` to your exact Vercel URL (comma-separated if you have preview domains too):
+After Vercel gives you a URL, set Northflank's `ALLOWED_ORIGINS` to your exact Vercel URL (comma-separated if you have preview domains too):
 
 ```env
 ALLOWED_ORIGINS=https://lofi-wfh.vercel.app,https://lofi-wfh-username.vercel.app
 ```
 
-Redeploy Railway after updating.
+Redeploy the API after updating.
 
 ## Troubleshooting
 
@@ -225,7 +241,7 @@ Redeploy Railway after updating.
 | "No YouTube match" | Track not on YouTube — skip or request another song |
 | Thin / low YouTube audio | Expected embed ceiling; Premium does not help IFrame audio |
 | No music after tap (Spotify room) | Enable room flags; turn off VPN; Premium; re-run `npm run auth:spotify` |
-| Search fails | Verify `SPOTIFY_REFRESH_TOKEN` in `.env` |
+| Search fails | YouTube room: network/`yt-search`; Spotify room: verify `SPOTIFY_REFRESH_TOKEN` |
 | "Premium required" | Web Playback SDK needs a Spotify Premium account |
 | Multiple tabs fighting | Only one browser tab should be the active player |
 

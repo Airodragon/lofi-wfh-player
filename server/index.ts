@@ -3,6 +3,11 @@ import express from 'express'
 import cors from 'cors'
 import { createServer } from 'http'
 import { WebSocketServer, WebSocket } from 'ws'
+import { resolve, dirname } from 'path'
+import { fileURLToPath } from 'url'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const openapiPath = resolve(__dirname, '../openapi.json')
 import {
   getState,
   getLeaderboardState,
@@ -101,9 +106,9 @@ function requireSpotifyRoom(room: Room): void {
   }
 }
 
-function broadcastRoom(room: Room) {
+async function broadcastRoom(room: Room) {
   const clients = clientsByRoom.get(room)!
-  const state = getState(room)
+  const state = await getState(room)
   const payload = JSON.stringify({ type: 'state', data: state })
   for (const client of clients) {
     if (client.readyState === WebSocket.OPEN) client.send(payload)
@@ -189,6 +194,11 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true })
 })
 
+app.get('/api/openapi.json', (_req, res) => {
+  res.setHeader('Content-Type', 'application/json')
+  res.sendFile(openapiPath)
+})
+
 app.post('/api/session', rateLimitIp('sessionMint'), async (req, res) => {
   try {
     const { turnstileToken } = req.body as { turnstileToken?: string }
@@ -208,10 +218,10 @@ app.get('/api/session/verify', requireSession, (req, res) => {
   res.json({ ok: true, sessionId: req.sessionId })
 })
 
-app.get('/api/state', (req, res) => {
+app.get('/api/state', async (req, res) => {
   try {
     const room = parseRoom(req.query.room)
-    res.json(getState(room))
+    res.json(await getState(room))
   } catch {
     res.status(400).json({ error: 'Invalid room' })
   }
@@ -308,7 +318,8 @@ app.post('/api/sync-device', requireSession, async (req, res) => {
 app.get('/api/search', requireSession, rateLimitSession('search'), async (req, res) => {
   try {
     const q = String(req.query.q ?? '')
-    const results = await handleSearch(q)
+    const room = parseRoom(req.query.room)
+    const results = await handleSearch(q, room)
     res.json(results)
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Search failed' })
@@ -317,15 +328,30 @@ app.get('/api/search', requireSession, rateLimitSession('search'), async (req, r
 
 app.post('/api/request', requireSession, async (req, res) => {
   try {
-    const { spotifyUri, room: roomRaw, nickname, avatarId } = req.body as {
+    const {
+      spotifyUri,
+      room: roomRaw,
+      nickname,
+      avatarId,
+      youtubeVideoId,
+      title,
+      artist,
+      albumArt,
+      durationMs,
+    } = req.body as {
       spotifyUri?: string
       room?: string
       nickname?: string
       avatarId?: string
+      youtubeVideoId?: string
+      title?: string
+      artist?: string
+      albumArt?: string | null
+      durationMs?: number
     }
     const sessionId = req.sessionId!
-    if (!spotifyUri || !nickname || !avatarId) {
-      return res.status(400).json({ error: 'spotifyUri, nickname, and avatarId required' })
+    if ((!spotifyUri && !youtubeVideoId) || !nickname || !avatarId) {
+      return res.status(400).json({ error: 'spotifyUri or youtubeVideoId, nickname, and avatarId required' })
     }
     const nickCheck = validateNickname(nickname)
     if (!nickCheck.ok) return res.status(400).json({ error: nickCheck.error })
@@ -335,10 +361,17 @@ app.post('/api/request', requireSession, async (req, res) => {
     requireLiveSession(room)(req, res, async () => {
       const result = await handleRequest(
         room,
-        spotifyUri,
+        spotifyUri ?? (youtubeVideoId ? `youtube:${youtubeVideoId}` : ''),
         sessionId,
         sanitizeNickname(nickname),
         avatarId,
+        {
+          youtubeVideoId,
+          title,
+          artist,
+          albumArt,
+          durationMs,
+        },
       )
       if (!result.ok) return res.status(429).json({ error: result.error })
       res.json(result)
@@ -365,8 +398,8 @@ app.post('/api/vote', requireSession, async (req, res) => {
     if (!validateAvatarId(avatarId)) return res.status(400).json({ error: 'Invalid avatar' })
 
     const room = parseRoom(roomRaw)
-    requireLiveSession(room)(req, res, () => {
-      const result = handleVote(room, requestId, sessionId, sanitizeNickname(nickname), avatarId)
+    requireLiveSession(room)(req, res, async () => {
+      const result = await handleVote(room, requestId, sessionId, sanitizeNickname(nickname), avatarId)
       if (!result.ok) return res.status(409).json({ error: result.error })
       res.json(result)
     })
@@ -409,8 +442,8 @@ app.post('/api/like', requireSession, async (req, res) => {
     const { room: roomRaw } = req.body as { room?: string }
     const sessionId = req.sessionId!
     const room = parseRoom(roomRaw)
-    requireLiveSession(room)(req, res, () => {
-      const result = handleLike(room, sessionId)
+    requireLiveSession(room)(req, res, async () => {
+      const result = await handleLike(room, sessionId)
       if (!result.ok) {
         const status = result.error === 'nothing_playing' || result.error === 'not_likeable' ? 400 : 409
         return res.status(status).json({ error: result.error })
@@ -427,8 +460,8 @@ app.post('/api/unlike', requireSession, async (req, res) => {
     const { room: roomRaw } = req.body as { room?: string }
     const sessionId = req.sessionId!
     const room = parseRoom(roomRaw)
-    requireLiveSession(room)(req, res, () => {
-      const result = handleUnlike(room, sessionId)
+    requireLiveSession(room)(req, res, async () => {
+      const result = await handleUnlike(room, sessionId)
       if (!result.ok) {
         const status = result.error === 'nothing_playing' ? 400 : 409
         return res.status(status).json({ error: result.error })
@@ -440,38 +473,38 @@ app.post('/api/unlike', requireSession, async (req, res) => {
   }
 })
 
-app.get('/api/like', requireSession, (req, res) => {
+app.get('/api/like', requireSession, async (req, res) => {
   try {
     const room = parseRoom(req.query.room)
     const sessionId = req.sessionId!
-    res.json({ liked: sessionHasLikedCurrent(room, sessionId) })
+    res.json({ liked: await sessionHasLikedCurrent(room, sessionId) })
   } catch {
     res.status(400).json({ error: 'Invalid room' })
   }
 })
 
-app.get('/api/top-liked', (req, res) => {
+app.get('/api/top-liked', async (req, res) => {
   try {
     const room = parseRoom(req.query.room)
-    res.json(getTopLikedState(room))
+    res.json(await getTopLikedState(room))
   } catch {
     res.status(400).json({ error: 'Invalid room' })
   }
 })
 
-app.get('/api/leaderboard', (req, res) => {
+app.get('/api/leaderboard', async (req, res) => {
   try {
     const room = parseRoom(req.query.room)
-    res.json(getLeaderboardState(room))
+    res.json(await getLeaderboardState(room))
   } catch {
     res.status(400).json({ error: 'Invalid room' })
   }
 })
 
-app.get('/api/chat', requireSession, (req, res) => {
+app.get('/api/chat', requireSession, async (req, res) => {
   try {
     const room = parseRoom(req.query.room)
-    res.json({ messages: listRecentChat(room) })
+    res.json({ messages: await listRecentChat(room) })
   } catch {
     res.status(400).json({ error: 'Invalid room' })
   }
@@ -531,7 +564,7 @@ function trackSessionDisconnect(room: Room, sessionId: string | undefined, onRem
   )
 }
 
-function handlePresenceMessage(
+async function handlePresenceMessage(
   ws: LiveSocket,
   room: Room,
   msg: {
@@ -627,8 +660,8 @@ function handlePresenceMessage(
       return
     }
 
-    const nowPlaying = getState(room).nowPlaying
-    const message = appendChatMessage(
+    const nowPlaying = (await getState(room)).nowPlaying
+    const message = await appendChatMessage(
       room,
       sessionId,
       sanitizeNickname(msg.nickname),
@@ -671,7 +704,7 @@ wss.on('connection', (ws: LiveSocket, req) => {
         token?: string
         text?: string
       }
-      handlePresenceMessage(ws, room, msg)
+      void handlePresenceMessage(ws, room, msg)
       if (ws.authenticated) clearTimeout(authTimer)
     } catch {
       // ignore malformed messages
@@ -688,7 +721,7 @@ wss.on('connection', (ws: LiveSocket, req) => {
       removePresence(room, ws.sessionId!)
       void checkSkipThreshold(room)
       notifyPresenceChange(room)
-      broadcastRoom(room)
+      void broadcastRoom(room)
 
       if (room === 'spotify') {
         void unregisterDevice(ws.sessionId!)

@@ -21,10 +21,11 @@ let lastPlayCommandAt = 0
 let lastPlayedUri: string | null = null
 let shuffleEnabledForSession = false
 
-function currentPositionMs(): number {
-  const playback = getPlayback('spotify')
-  if (!playback.started_at) return 0
-  return Math.max(0, Date.now() - playback.started_at)
+function currentPositionMs(): Promise<number> {
+  return getPlayback('spotify').then((playback) => {
+    if (!playback.started_at) return 0
+    return Math.max(0, Date.now() - playback.started_at)
+  })
 }
 
 async function throttledCommand<T>(fn: () => Promise<T>, force = false): Promise<T | null> {
@@ -185,14 +186,14 @@ export async function resumeDevice(): Promise<void> {
 }
 
 async function syncDeviceToRadio(force = false): Promise<boolean> {
-  const playback = getPlayback('spotify')
+  const playback = await getPlayback('spotify')
   if (!playback.spotify_uri) return false
 
   const deviceId = getActiveDeviceId()
   if (!deviceId) return false
 
   const expectedUri = playback.spotify_uri
-  const expectedPos = currentPositionMs()
+  const expectedPos = await currentPositionMs()
   const player = await getPlayerState()
 
   if (!player) {
@@ -246,9 +247,9 @@ export async function unregisterDevice(sessionId: string): Promise<void> {
   const promotedDeviceId = unregisterListener(sessionId)
   if (promotedDeviceId) {
     console.log('Spotify handoff to device:', promotedDeviceId.slice(0, 8))
-    const playback = getPlayback('spotify')
+    const playback = await getPlayback('spotify')
     if (playback.spotify_uri) {
-      await playOnDevice(promotedDeviceId, playback.spotify_uri, currentPositionMs(), true)
+      await playOnDevice(promotedDeviceId, playback.spotify_uri, await currentPositionMs(), true)
     }
   }
 }
@@ -262,7 +263,7 @@ export async function ensureDevicePlaying(): Promise<void> {
   const deviceId = getActiveDeviceId()
   if (!deviceId) return
 
-  const playback = getPlayback('spotify')
+  const playback = await getPlayback('spotify')
   if (!playback.spotify_uri) return
 
   await syncDeviceToRadio(false)
@@ -282,8 +283,8 @@ export async function skipDeviceNext(): Promise<void> {
 
 export function startPlaybackHandoffJanitor() {
   startDeviceJanitor(async (deviceId) => {
-    const playback = getPlayback('spotify')
+    const playback = await getPlayback('spotify')
     if (!playback.spotify_uri) return
-    await playOnDevice(deviceId, playback.spotify_uri, currentPositionMs(), true)
+    await playOnDevice(deviceId, playback.spotify_uri, await currentPositionMs(), true)
   })
 }

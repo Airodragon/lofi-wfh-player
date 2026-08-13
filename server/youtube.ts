@@ -1,8 +1,10 @@
 import yts from 'yt-search'
+import { getCachedYoutubeMatch, setCachedYoutubeMatch } from './db.js'
 
 const YOUTUBE_API_KEY = process.env.YOUTUBE_API_KEY ?? ''
 const EARLY_ACCEPT_SCORE = 75
 const MIN_ACCEPT_SCORE = 20
+const SEARCH_CACHE_TTL_MS = 60_000
 /**
  * Minimum fraction of Spotify title tokens that must appear in the YouTube
  * video title (or channel) for a candidate to be considered a valid identity
@@ -26,11 +28,43 @@ export interface YoutubeVideoMetadata {
   durationMs: number
 }
 
+export interface YoutubeSearchResult {
+  youtubeVideoId: string
+  title: string
+  artist: string
+  albumArt: string | null
+  durationMs: number
+  /** Synthetic key for queue / likes / recently-played (youtube:VIDEO_ID) */
+  spotifyUri: string
+}
+
 interface YoutubeCandidate {
   videoId: string
   durationMs: number
   title: string
   channel?: string
+  thumbnailUrl?: string | null
+}
+
+interface SearchCacheEntry {
+  expiresAt: number
+  results: YoutubeSearchResult[]
+}
+
+const youtubeSearchCache = new Map<string, SearchCacheEntry>()
+
+export function youtubeTrackUri(videoId: string): string {
+  return `youtube:${videoId}`
+}
+
+export function isYoutubeTrackUri(uri: string): boolean {
+  return uri.startsWith('youtube:')
+}
+
+export function videoIdFromYoutubeUri(uri: string): string | null {
+  if (!isYoutubeTrackUri(uri)) return null
+  const id = uri.slice('youtube:'.length).trim()
+  return id || null
 }
 
 function normalizeText(name: string): string {
@@ -195,6 +229,11 @@ export async function findYoutubeVideo(
   artist: string,
   expectedDurationMs?: number,
 ): Promise<YoutubeMatch | null> {
+  const cached = await getCachedYoutubeMatch(title, artist)
+  if (cached) {
+    return { videoId: cached.videoId, durationMs: cached.durationMs }
+  }
+
   let bestMatch: YoutubeMatch | null = null
   let bestScore = -Infinity
 
@@ -217,18 +256,74 @@ export async function findYoutubeVideo(
       bestMatch = picked.match
     }
 
-    if (picked.score >= EARLY_ACCEPT_SCORE) return picked.match
+    if (picked.score >= EARLY_ACCEPT_SCORE) {
+      await setCachedYoutubeMatch(title, artist, picked.match.videoId, picked.match.durationMs)
+      return picked.match
+    }
   }
 
   if (!bestMatch) {
     console.warn(`YouTube: no clean match for "${title}" by ${artist}`)
+    return null
   }
+
+  await setCachedYoutubeMatch(title, artist, bestMatch.videoId, bestMatch.durationMs)
   return bestMatch
 }
 
 export async function findYoutubeVideoId(title: string, artist: string): Promise<string | null> {
   const match = await findYoutubeVideo(title, artist)
   return match?.videoId ?? null
+}
+
+/** User-facing YouTube search — results are what will play (WYSIWYG). */
+export async function searchYoutubeVideos(query: string, limit = 8): Promise<YoutubeSearchResult[]> {
+  const trimmed = query.trim()
+  if (!trimmed) return []
+
+  const cacheKey = trimmed.toLowerCase()
+  const cached = youtubeSearchCache.get(cacheKey)
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.results
+  }
+
+  const candidates: YoutubeCandidate[] = []
+
+  if (YOUTUBE_API_KEY) {
+    const apiCandidates = await searchViaApi(trimmed)
+    candidates.push(...apiCandidates)
+  }
+
+  const ytSearchCandidates = await searchViaYtSearch(trimmed)
+  candidates.push(...ytSearchCandidates)
+
+  const seen = new Set<string>()
+  const results: YoutubeSearchResult[] = []
+
+  for (const c of candidates) {
+    if (!c.videoId || seen.has(c.videoId)) continue
+    if (c.durationMs <= 0) continue
+    if (isJunkCandidate(c)) continue
+    seen.add(c.videoId)
+    results.push({
+      youtubeVideoId: c.videoId,
+      title: c.title || 'YouTube video',
+      artist: c.channel || 'YouTube',
+      albumArt:
+        c.thumbnailUrl ??
+        `https://i.ytimg.com/vi/${c.videoId}/hqdefault.jpg`,
+      durationMs: c.durationMs,
+      spotifyUri: youtubeTrackUri(c.videoId),
+    })
+    if (results.length >= limit) break
+  }
+
+  youtubeSearchCache.set(cacheKey, {
+    expiresAt: Date.now() + SEARCH_CACHE_TTL_MS,
+    results,
+  })
+
+  return results
 }
 
 async function searchViaYtSearch(query: string): Promise<YoutubeCandidate[]> {
@@ -242,6 +337,7 @@ async function searchViaYtSearch(query: string): Promise<YoutubeCandidate[]> {
         durationMs: v.seconds * 1000,
         title: v.title ?? '',
         channel: v.author?.name ?? '',
+        thumbnailUrl: v.thumbnail ?? null,
       }))
   } catch (err) {
     console.warn(`yt-search failed for "${query}":`, err)
@@ -348,7 +444,11 @@ async function searchViaApi(query: string): Promise<YoutubeCandidate[]> {
     const metaData = (await metaResponse.json()) as {
       items?: Array<{
         id?: string
-        snippet?: { title?: string; channelTitle?: string }
+        snippet?: {
+          title?: string
+          channelTitle?: string
+          thumbnails?: { high?: { url?: string }; medium?: { url?: string }; default?: { url?: string } }
+        }
         contentDetails?: { duration?: string }
       }>
     }
@@ -360,6 +460,11 @@ async function searchViaApi(query: string): Promise<YoutubeCandidate[]> {
         title: item.snippet?.title ?? '',
         channel: item.snippet?.channelTitle ?? '',
         durationMs: parseIsoDuration(item.contentDetails?.duration ?? ''),
+        thumbnailUrl:
+          item.snippet?.thumbnails?.high?.url ??
+          item.snippet?.thumbnails?.medium?.url ??
+          item.snippet?.thumbnails?.default?.url ??
+          null,
       }))
       .filter((item) => item.durationMs > 0)
   } catch (err) {

@@ -27,6 +27,8 @@ import {
   hasTrackLike,
   incrementTrackStats,
   incrementVote,
+  getRecentlyPlayedRemainingMs,
+  initDb,
   insertRequest,
   markRecentlyPlayed,
   markRequestPlayed,
@@ -45,7 +47,7 @@ import {
 import { getNextSpotifyAutopilotTrack, isSpotifyConfigured, isSpotifyRoomEnabled, loadPlaylistTracks, searchTracks } from './spotify.js'
 import { startTrackOnDevice, ensureDevicePlaying, enableAutopilotShuffleOnce } from './playback.js'
 import { getActiveSessionId } from './devices.js'
-import { fetchVideoMetadata, findYoutubeVideo } from './youtube.js'
+import { fetchVideoMetadata, findYoutubeVideo, isYoutubeTrackUri, searchYoutubeVideos, videoIdFromYoutubeUri, youtubeTrackUri } from './youtube.js'
 import { getDefaultYoutubeTrack, initDefaultYoutubeTrack, isDefaultYoutubeUri } from './youtubeDefault.js'
 import { getListenerCount, getListeners, hasMinPresence, PRESENCE_MIN_MS } from './presence.js'
 
@@ -61,7 +63,7 @@ const runtime = new Map<Room, RoomRuntime>(
   ROOMS.map((room) => [room, { paused: false }]),
 )
 
-type BroadcastFn = (room: Room) => void
+type BroadcastFn = (room: Room) => void | Promise<void>
 type SkipBroadcastFn = (room: Room, voters: SkipVoter[]) => void
 type MomentBroadcastFn = (
   room: Room,
@@ -91,8 +93,8 @@ export function setOnlineCount(_room: Room, _count: number) {
   broadcastState(_room)
 }
 
-function trackKey(room: Room): string | null {
-  const playback = getPlayback(room)
+async function trackKey(room: Room): Promise<string | null> {
+  const playback = await getPlayback(room)
   if (!playback.spotify_uri || !playback.started_at) return null
   return `${playback.spotify_uri}:${playback.started_at}`
 }
@@ -117,10 +119,10 @@ function rowToQueueItem(row: RequestRow, room: Room): QueueItem {
   }
 }
 
-function playbackToTrack(room: Room) {
-  const p = getPlayback(room)
+async function playbackToTrack(room: Room) {
+  const p = await getPlayback(room)
   if (!p.spotify_uri || !p.title) return null
-  const key = trackKey(room)
+  const key = await trackKey(room)
   const stationSource = (p.station_source as StationSource | null) ?? (
     p.requester_session_id ? 'request' : isDefaultYoutubeUri(p.spotify_uri) ? 'default' : 'autopilot'
   )
@@ -130,49 +132,49 @@ function playbackToTrack(room: Room) {
     title: p.title,
     artist: p.artist ?? '',
     albumArt: p.album_art,
-    durationMs: effectiveDurationMs(room) ?? p.duration_ms ?? 180_000,
+    durationMs: (await effectiveDurationMs(room)) ?? p.duration_ms ?? 180_000,
     youtubeVideoId: p.youtube_video_id,
     requesterNickname: p.requester_nickname,
     requesterAvatarId: p.requester_avatar_id,
-    likeCount: key ? getTrackLikeCount(room, key) : 0,
+    likeCount: key ? await getTrackLikeCount(room, key) : 0,
     likeable,
     stationSource,
   }
 }
 
-function computePositionMs(room: Room): number | null {
-  const playback = getPlayback(room)
+async function computePositionMs(room: Room): Promise<number | null> {
+  const playback = await getPlayback(room)
   if (!playback.started_at) return null
   return Math.max(0, Date.now() - playback.started_at)
 }
 
-function effectiveDurationMs(room: Room): number | null {
-  const playback = getPlayback(room)
+async function effectiveDurationMs(room: Room): Promise<number | null> {
+  const playback = await getPlayback(room)
   if (room === 'youtube' && playback.youtube_duration_ms && playback.youtube_duration_ms > 0) {
     return playback.youtube_duration_ms
   }
   return playback.duration_ms
 }
 
-function isDefaultYoutubePlayback(room: Room): boolean {
+async function isDefaultYoutubePlayback(room: Room): Promise<boolean> {
   if (room !== 'youtube') return false
-  const playback = getPlayback(room)
+  const playback = await getPlayback(room)
   if (!playback.spotify_uri) return false
   return isDefaultYoutubeUri(playback.spotify_uri)
 }
 
-export function getState(room: Room): RadioState {
+export async function getState(room: Room): Promise<RadioState> {
   const onlineCount = getListenerCount(room)
-  const key = trackKey(room)
-  const skipVoteCount = key ? getSkipVoteCount(room, key) : 0
+  const key = await trackKey(room)
+  const skipVoteCount = key ? await getSkipVoteCount(room, key) : 0
 
   return {
     room,
-    nowPlaying: playbackToTrack(room),
-    startedAt: getPlayback(room).started_at,
-    positionMs: computePositionMs(room),
+    nowPlaying: await playbackToTrack(room),
+    startedAt: (await getPlayback(room)).started_at,
+    positionMs: await computePositionMs(room),
     paused: false,
-    queue: getPendingRequests(room).map((row) => rowToQueueItem(row, room)),
+    queue: (await getPendingRequests(room)).map((row) => rowToQueueItem(row, room)),
     onlineCount,
     listeners: getListeners(room),
     skipVoteCount,
@@ -181,12 +183,12 @@ export function getState(room: Room): RadioState {
   }
 }
 
-export function getLeaderboardState(room: Room) {
-  return getLeaderboard(room)
+export async function getLeaderboardState(room: Room) {
+  return await getLeaderboard(room)
 }
 
-export function getTopLikedState(room: Room): TopLikedTrack[] {
-  return getTopLikedTracks(room).map((row) => ({
+export async function getTopLikedState(room: Room): Promise<TopLikedTrack[]> {
+  return (await getTopLikedTracks(room)).map((row) => ({
     spotifyUri: row.spotify_uri,
     title: row.title,
     artist: row.artist,
@@ -198,14 +200,14 @@ export function getTopLikedState(room: Room): TopLikedTrack[] {
 /** 24/7 radio — clear stale pause state. Spotify-only device keep-alive. */
 export async function ensureRoomLive(room: Room): Promise<void> {
   const rt = getRuntime(room)
-  const playback = getPlayback(room)
+  const playback = await getPlayback(room)
 
   if (rt.paused || playback.paused === 1) {
     rt.paused = false
     if (playback.paused_at && playback.started_at) {
-      shiftStartedAt(room, playback.started_at + (Date.now() - playback.paused_at))
+      await shiftStartedAt(room, playback.started_at + (Date.now() - playback.paused_at))
     }
-    setPausedState(room, false, null)
+    await setPausedState(room, false, null)
   }
 
   if (room === 'spotify') {
@@ -219,11 +221,11 @@ export async function ensureRoomLive(room: Room): Promise<void> {
 }
 
 function broadcastState(room: Room) {
-  broadcast(room)
+  void Promise.resolve(broadcast(room))
 }
 
-function isFillerPlayback(room: Room): boolean {
-  const playback = getPlayback(room)
+async function isFillerPlayback(room: Room): Promise<boolean> {
+  const playback = await getPlayback(room)
   if (!playback.spotify_uri) return true
   if (playback.requester_session_id) return false
   return true
@@ -249,8 +251,8 @@ async function playTrack(
     stationSource?: StationSource
   } = {},
 ): Promise<boolean> {
-  const prevKey = trackKey(room)
-  if (prevKey) clearSkipVotes(room, prevKey)
+  const prevKey = await trackKey(room)
+  if (prevKey) await clearSkipVotes(room, prevKey)
 
   let youtubeVideoId = track.youtubeVideoId ?? null
   let youtubeDurationMs = track.youtubeDurationMs ?? null
@@ -285,7 +287,7 @@ async function playTrack(
         requester_avatar_id: null,
       }
 
-  savePlayback(room, {
+  await savePlayback(room, {
     spotify_uri: track.spotifyUri,
     title: track.title,
     artist: track.artist,
@@ -302,13 +304,16 @@ async function playTrack(
 
   if (room === 'youtube' && !youtubeVideoId) {
     console.warn(`YouTube room: no video for "${track.title}" — skipping to next track`)
-    if (meta.requestId) markRequestPlayed(meta.requestId)
+    if (meta.requestId) await markRequestPlayed(meta.requestId)
     return false
   }
 
-  if (meta.requestId) markRequestPlayed(meta.requestId)
-  markRecentlyPlayed(room, track.spotifyUri)
-  pruneRecentlyPlayed(room)
+  if (meta.requestId) await markRequestPlayed(meta.requestId)
+  // Only user requests start the request cooldown — filler/likes must not refresh it
+  if (stationSource === 'request') {
+    await markRecentlyPlayed(room, track.spotifyUri)
+    await pruneRecentlyPlayed(room)
+  }
 
   if (room === 'spotify') {
     await startTrackOnDevice(track.spotifyUri, 0)
@@ -320,24 +325,30 @@ async function playTrack(
 }
 
 async function skipAdvance(room: Room, key: string): Promise<SkipVoter[]> {
-  const voters = getSkipVoters(room, key)
-  clearSkipVotes(room, key)
+  const voters = await getSkipVoters(room, key)
+  await clearSkipVotes(room, key)
   await advanceTrack(room)
   if (voters.length > 0) broadcastSkip(room, voters)
   return voters
 }
 
 async function playNextLikedTrack(room: Room): Promise<boolean> {
-  const liked = getAllLikedTracks(room)
+  const liked = await getAllLikedTracks(room)
   if (liked.length === 0) return false
 
-  let cursor = getLikedRotationCursor(room)
+  let cursor = await getLikedRotationCursor(room)
   if (cursor < 0 || cursor >= liked.length) cursor = 0
 
   for (let attempt = 0; attempt < liked.length; attempt++) {
     const index = (cursor + attempt) % liked.length
     const row = liked[index]
     const nextCursor = (index + 1) % liked.length
+
+    // Skip tracks still in the user-request cooldown window
+    if (await wasRecentlyPlayed(room, row.spotify_uri)) {
+      await setLikedRotationCursor(room, nextCursor)
+      continue
+    }
 
     const ok = await playTrack(
       room,
@@ -353,7 +364,7 @@ async function playNextLikedTrack(room: Room): Promise<boolean> {
       { autopilot: true, stationSource: 'community_likes' },
     )
 
-    setLikedRotationCursor(room, nextCursor)
+    await setLikedRotationCursor(room, nextCursor)
     if (ok) return true
   }
 
@@ -362,7 +373,7 @@ async function playNextLikedTrack(room: Room): Promise<boolean> {
 
 async function advanceTrack(room: Room) {
   const rt = getRuntime(room)
-  const pending = getPendingRequests(room)
+  const pending = await getPendingRequests(room)
 
   if (pending.length > 0) {
     const next = pending[0]
@@ -405,11 +416,11 @@ async function advanceTrack(room: Room) {
 }
 
 async function tick(room: Room) {
-  const playback = getPlayback(room)
+  const playback = await getPlayback(room)
   if (!playback.started_at) return
 
-  if (room === 'youtube' && isDefaultYoutubePlayback(room)) {
-    const pending = getPendingRequests(room)
+  if (room === 'youtube' && (await isDefaultYoutubePlayback(room))) {
+    const pending = await getPendingRequests(room)
     if (pending.length > 0) {
       await advanceTrack(room)
     }
@@ -418,12 +429,12 @@ async function tick(room: Room) {
   }
 
   // Community likes / autopilot: cut in immediately when a request lands
-  if (isFillerPlayback(room) && getPendingRequests(room).length > 0) {
+  if ((await isFillerPlayback(room)) && (await getPendingRequests(room)).length > 0) {
     await advanceTrack(room)
     return
   }
 
-  const durationMs = effectiveDurationMs(room)
+  const durationMs = await effectiveDurationMs(room)
   if (!durationMs) return
 
   const elapsed = Date.now() - playback.started_at
@@ -433,7 +444,7 @@ async function tick(room: Room) {
 }
 
 async function initRoom(room: Room) {
-  const current = getPlayback(room)
+  const current = await getPlayback(room)
 
   if (!current.spotify_uri) {
     await advanceTrack(room)
@@ -461,7 +472,7 @@ async function initRoom(room: Room) {
         if (meta?.durationMs) youtubeDurationMs = meta.durationMs
       }
 
-      savePlayback(room, {
+      await savePlayback(room, {
         spotify_uri: current.spotify_uri,
         title: current.title,
         artist: current.artist,
@@ -501,6 +512,8 @@ async function initRoom(room: Room) {
 }
 
 export async function initQueue() {
+  await initDb()
+
   const spotifyRoomReady = isSpotifyRoomEnabled() && isSpotifyConfigured()
 
   if (spotifyRoomReady) {
@@ -523,8 +536,11 @@ export async function initQueue() {
   await initRoom('youtube')
 }
 
-export async function handleSearch(q: string) {
+export async function handleSearch(q: string, room: Room = 'youtube') {
   if (!q.trim()) return []
+  if (room === 'youtube') {
+    return searchYoutubeVideos(q.trim())
+  }
   return searchTracks(q.trim())
 }
 
@@ -534,22 +550,116 @@ export async function handleRequest(
   sessionId: string,
   nickname: string,
   avatarId: string,
+  opts?: {
+    youtubeVideoId?: string | null
+    title?: string | null
+    artist?: string | null
+    albumArt?: string | null
+    durationMs?: number | null
+  },
 ): Promise<{ ok: boolean; error?: string; requestId?: number; message?: string }> {
-  const last = getLastRequestTime(room, sessionId)
+  const last = await getLastRequestTime(room, sessionId)
   if (last && Date.now() - last < REQUEST_COOLDOWN_MS) {
     const waitSec = Math.ceil((REQUEST_COOLDOWN_MS - (Date.now() - last)) / 1000)
     return { ok: false, error: `Wait ${waitSec}s before requesting again` }
   }
 
-  const playback = getPlayback(room)
+  // YouTube-native request: caller picked a specific video (WYSIWYG)
+  const explicitVideoId =
+    opts?.youtubeVideoId?.trim() ||
+    videoIdFromYoutubeUri(spotifyUri) ||
+    null
+
+  if (room === 'youtube' && explicitVideoId) {
+    const ytTrackKey = youtubeTrackUri(explicitVideoId)
+
+    const playback = await getPlayback(room)
+    if (
+      playback.spotify_uri === ytTrackKey ||
+      playback.youtube_video_id === explicitVideoId
+    ) {
+      return { ok: false, error: 'currently_playing' }
+    }
+    if (await hasPendingRequestUri(room, ytTrackKey)) {
+      return { ok: false, error: 'already_in_queue' }
+    }
+    const recentlyRemainingMs = await getRecentlyPlayedRemainingMs(room, ytTrackKey)
+    if (recentlyRemainingMs > 0) {
+      const mins = Math.max(1, Math.ceil(recentlyRemainingMs / 60_000))
+      return { ok: false, error: `recently_played:${mins}` }
+    }
+
+    let title = opts?.title?.trim() || ''
+    let artist = opts?.artist?.trim() || ''
+    let albumArt = opts?.albumArt ?? null
+    let durationMs = opts?.durationMs && opts.durationMs > 0 ? opts.durationMs : 0
+
+    if (!title || !artist || durationMs <= 0) {
+      const meta = await fetchVideoMetadata(explicitVideoId)
+      if (!meta) {
+        return { ok: false, error: 'Track not found' }
+      }
+      title = title || meta.title
+      artist = artist || meta.channel
+      albumArt = albumArt ?? meta.thumbnailUrl
+      durationMs = durationMs > 0 ? durationMs : meta.durationMs > 0 ? meta.durationMs : 180_000
+    }
+
+    if (!title) title = 'YouTube video'
+    if (!artist) artist = 'YouTube'
+    if (durationMs <= 0) durationMs = 180_000
+
+    const requestId = await insertRequest(room, {
+      spotify_uri: ytTrackKey,
+      title,
+      artist,
+      album_art: albumArt,
+      duration_ms: durationMs,
+      youtube_video_id: explicitVideoId,
+      youtube_duration_ms: durationMs,
+      requester_nickname: nickname,
+      requester_avatar_id: avatarId,
+      requester_session_id: sessionId,
+      created_at: Date.now(),
+    })
+    await setLastRequestTime(room, sessionId)
+    await upsertListenerStats(room, sessionId, nickname, avatarId, 'requests')
+
+    broadcastMoment(room, {
+      kind: 'request',
+      nickname,
+      avatarId,
+      detail: title,
+    })
+
+    if (await isFillerPlayback(room)) {
+      await advanceTrack(room)
+      return { ok: true, requestId, message: 'playing' }
+    }
+
+    broadcastState(room)
+    return { ok: true, requestId, message: 'queued' }
+  }
+
+  if (room === 'youtube' && !explicitVideoId) {
+    return { ok: false, error: 'youtubeVideoId required' }
+  }
+
+  if (isYoutubeTrackUri(spotifyUri)) {
+    return { ok: false, error: 'youtubeVideoId required' }
+  }
+
+  const playback = await getPlayback(room)
   if (playback.spotify_uri === spotifyUri) {
     return { ok: false, error: 'currently_playing' }
   }
-  if (hasPendingRequestUri(room, spotifyUri)) {
+  if (await hasPendingRequestUri(room, spotifyUri)) {
     return { ok: false, error: 'already_in_queue' }
   }
-  if (wasRecentlyPlayed(room, spotifyUri)) {
-    return { ok: false, error: 'recently_played' }
+  const recentlyRemainingMs = await getRecentlyPlayedRemainingMs(room, spotifyUri)
+  if (recentlyRemainingMs > 0) {
+    const mins = Math.max(1, Math.ceil(recentlyRemainingMs / 60_000))
+    return { ok: false, error: `recently_played:${mins}` }
   }
 
   const trackId = spotifyUri.replace('spotify:track:', '')
@@ -582,7 +692,7 @@ export async function handleRequest(
     }
   }
 
-  const requestId = insertRequest(room, {
+  const requestId = await insertRequest(room, {
     spotify_uri: t.uri,
     title: t.name,
     artist: t.artists.map((a) => a.name).join(', '),
@@ -595,8 +705,8 @@ export async function handleRequest(
     requester_session_id: sessionId,
     created_at: Date.now(),
   })
-  setLastRequestTime(room, sessionId)
-  upsertListenerStats(room, sessionId, nickname, avatarId, 'requests')
+  await setLastRequestTime(room, sessionId)
+  await upsertListenerStats(room, sessionId, nickname, avatarId, 'requests')
 
   broadcastMoment(room, {
     kind: 'request',
@@ -605,7 +715,7 @@ export async function handleRequest(
     detail: t.name,
   })
 
-  if (isFillerPlayback(room)) {
+  if (await isFillerPlayback(room)) {
     await advanceTrack(room)
     return { ok: true, requestId, message: 'playing' }
   }
@@ -614,18 +724,18 @@ export async function handleRequest(
   return { ok: true, requestId, message: 'queued' }
 }
 
-export function handleVote(
+export async function handleVote(
   room: Room,
   requestId: number,
   sessionId: string,
   nickname: string,
   avatarId: string,
-): { ok: boolean; error?: string } {
-  const voted = incrementVote(requestId, sessionId, room)
+): Promise<{ ok: boolean; error?: string }> {
+  const voted = await incrementVote(requestId, sessionId, room)
   if (!voted) return { ok: false, error: 'already_voted' }
-  upsertListenerStats(room, sessionId, nickname, avatarId, 'votes_cast')
+  await upsertListenerStats(room, sessionId, nickname, avatarId, 'votes_cast')
 
-  const pending = getPendingRequests(room)
+  const pending = await getPendingRequests(room)
   const top = pending[0]
   if (top && top.id === requestId && top.votes >= 2) {
     broadcastMoment(room, {
@@ -646,10 +756,10 @@ export async function handleVoteSkip(
   nickname: string,
   avatarId: string,
 ): Promise<{ ok: boolean; error?: string; skipped?: boolean; skippedBy?: SkipVoter[] }> {
-  const key = trackKey(room)
+  const key = await trackKey(room)
   if (!key) return { ok: false, error: 'nothing_playing' }
 
-  const lastSkip = getLastSkipVoteTime(room, sessionId)
+  const lastSkip = await getLastSkipVoteTime(room, sessionId)
   if (lastSkip && Date.now() - lastSkip < SKIP_COOLDOWN_MS) {
     const waitSec = Math.ceil((SKIP_COOLDOWN_MS - (Date.now() - lastSkip)) / 1000)
     return { ok: false, error: `Wait ${waitSec}s before skipping again` }
@@ -660,15 +770,15 @@ export async function handleVoteSkip(
     return { ok: false, error: `Listen for ${waitSec}s before voting to skip` }
   }
 
-  const added = addSkipVote(room, key, sessionId, nickname, avatarId)
+  const added = await addSkipVote(room, key, sessionId, nickname, avatarId)
   if (!added) return { ok: false, error: 'already_voted_skip' }
 
-  setLastSkipVoteTime(room, sessionId)
-  upsertListenerStats(room, sessionId, nickname, avatarId, 'skip_votes')
+  await setLastSkipVoteTime(room, sessionId)
+  await upsertListenerStats(room, sessionId, nickname, avatarId, 'skip_votes')
 
   const onlineCount = getListenerCount(room)
   const threshold = skipVoteThresholdFor(onlineCount)
-  const count = getSkipVoteCount(room, key)
+  const count = await getSkipVoteCount(room, key)
 
   if (count >= threshold) {
     const voters = await skipAdvance(room, key)
@@ -685,12 +795,12 @@ export async function handleVoteSkip(
   return { ok: true, skipped: false }
 }
 
-export function handleLike(
+export async function handleLike(
   room: Room,
   sessionId: string,
-): { ok: boolean; error?: string; likeCount?: number } {
-  const playback = getPlayback(room)
-  const key = trackKey(room)
+): Promise<{ ok: boolean; error?: string; likeCount?: number }> {
+  const playback = await getPlayback(room)
+  const key = await trackKey(room)
   if (!key || !playback.spotify_uri || !playback.title) {
     return { ok: false, error: 'nothing_playing' }
   }
@@ -698,7 +808,7 @@ export function handleLike(
     return { ok: false, error: 'not_likeable' }
   }
 
-  const added = addTrackLike(
+  const added = await addTrackLike(
     room,
     key,
     sessionId,
@@ -707,7 +817,7 @@ export function handleLike(
   )
   if (!added) return { ok: false, error: 'already_liked' }
 
-  incrementTrackStats(
+  await incrementTrackStats(
     room,
     playback.spotify_uri,
     playback.title,
@@ -722,7 +832,7 @@ export function handleLike(
   )
 
   if (playback.requester_session_id) {
-    upsertListenerStats(
+    await upsertListenerStats(
       room,
       playback.requester_session_id,
       playback.requester_nickname?.trim() || 'Listener',
@@ -732,25 +842,25 @@ export function handleLike(
     )
   }
 
-  const likeCount = getTrackLikeCount(room, key)
+  const likeCount = await getTrackLikeCount(room, key)
   broadcastState(room)
   return { ok: true, likeCount }
 }
 
-export function handleUnlike(
+export async function handleUnlike(
   room: Room,
   sessionId: string,
-): { ok: boolean; error?: string; likeCount?: number } {
-  const playback = getPlayback(room)
-  const key = trackKey(room)
+): Promise<{ ok: boolean; error?: string; likeCount?: number }> {
+  const playback = await getPlayback(room)
+  const key = await trackKey(room)
   if (!key || !playback.spotify_uri || !playback.title) {
     return { ok: false, error: 'nothing_playing' }
   }
 
-  const { removed, spotifyUri, requesterSessionId } = removeTrackLike(room, key, sessionId)
+  const { removed, spotifyUri, requesterSessionId } = await removeTrackLike(room, key, sessionId)
   if (!removed || !spotifyUri) return { ok: false, error: 'not_liked' }
 
-  incrementTrackStats(
+  await incrementTrackStats(
     room,
     spotifyUri,
     playback.title,
@@ -760,7 +870,7 @@ export function handleUnlike(
   )
 
   if (requesterSessionId) {
-    upsertListenerStats(
+    await upsertListenerStats(
       room,
       requesterSessionId,
       playback.requester_nickname?.trim() || 'Listener',
@@ -770,15 +880,15 @@ export function handleUnlike(
     )
   }
 
-  const likeCount = getTrackLikeCount(room, key)
+  const likeCount = await getTrackLikeCount(room, key)
   broadcastState(room)
   return { ok: true, likeCount }
 }
 
-export function sessionHasLikedCurrent(room: Room, sessionId: string): boolean {
-  const key = trackKey(room)
+export async function sessionHasLikedCurrent(room: Room, sessionId: string): Promise<boolean> {
+  const key = await trackKey(room)
   if (!key) return false
-  return hasTrackLike(room, key, sessionId)
+  return await hasTrackLike(room, key, sessionId)
 }
 
 export async function togglePause(room: Room): Promise<boolean> {
@@ -787,10 +897,10 @@ export async function togglePause(room: Room): Promise<boolean> {
 }
 
 export async function checkSkipThreshold(room: Room): Promise<boolean> {
-  const key = trackKey(room)
+  const key = await trackKey(room)
   if (!key) return false
 
-  const count = getSkipVoteCount(room, key)
+  const count = await getSkipVoteCount(room, key)
   const threshold = skipVoteThresholdFor(getListenerCount(room))
 
   if (count >= threshold) {
@@ -803,8 +913,8 @@ export async function checkSkipThreshold(room: Room): Promise<boolean> {
 }
 
 export async function skipTrack(room: Room) {
-  const key = trackKey(room)
-  if (key) clearSkipVotes(room, key)
+  const key = await trackKey(room)
+  if (key) await clearSkipVotes(room, key)
   await advanceTrack(room)
 }
 

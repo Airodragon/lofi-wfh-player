@@ -128,6 +128,8 @@ export interface SearchResult {
   artist: string
   albumArt: string | null
   durationMs: number
+  /** Present for YouTube-room search results (WYSIWYG playback). */
+  youtubeVideoId?: string
 }
 
 export function skipVoteThresholdFor(onlineCount: number): number {

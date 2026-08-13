@@ -30,11 +30,15 @@ function formatRequestError(error: string): RequestFeedback {
       detail: 'That track is already on the live radio',
     }
   }
-  if (error === 'recently_played') {
+  if (error === 'recently_played' || error.startsWith('recently_played:')) {
+    const minsRaw = error.includes(':') ? Number(error.split(':')[1]) : NaN
+    const mins = Number.isFinite(minsRaw) && minsRaw > 0 ? minsRaw : null
     return {
       variant: 'error',
       title: 'Played recently',
-      detail: 'Give the room a break — try again later or pick something else',
+      detail: mins
+        ? `Give the room a break — try again in about ${mins} min`
+        : 'Give the room a break — try again later or pick something else',
     }
   }
   if (error === 'no_youtube_match') {
@@ -56,12 +60,12 @@ function formatRequestError(error: string): RequestFeedback {
 }
 
 export function RequestPanel() {
-  const { search, requestTrack } = useRadio()
+  const { search, requestTrack, room } = useRadio()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<SearchResult[]>([])
   const [loading, setLoading] = useState(false)
-  const [requestingUri, setRequestingUri] = useState<string | null>(null)
+  const [requestingKey, setRequestingKey] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<RequestFeedback | null>(null)
   const [searchError, setSearchError] = useState<string | null>(null)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -106,11 +110,12 @@ export function RequestPanel() {
     }, 350)
   }, [query, search])
 
-  const handleRequest = async (uri: string) => {
+  const handleRequest = async (track: SearchResult) => {
     setFeedback(null)
-    setRequestingUri(uri)
+    const key = track.youtubeVideoId ?? track.spotifyUri
+    setRequestingKey(key)
     try {
-      const result = await requestTrack(uri)
+      const result = await requestTrack(track)
       if (result.ok) {
         setFeedback({
           variant: 'success',
@@ -127,7 +132,7 @@ export function RequestPanel() {
         setFeedback(formatRequestError(result.error ?? 'Request failed'))
       }
     } finally {
-      setRequestingUri(null)
+      setRequestingKey(null)
     }
   }
 
@@ -145,7 +150,11 @@ export function RequestPanel() {
       {open && (
         <div className="glass-strong absolute right-0 top-full z-50 mt-3 w-[min(90vw,380px)] rounded-2xl p-4 shadow-2xl">
           <p className="mb-1 text-sm font-semibold text-white">Request a song</p>
-          <p className="mb-3 text-[11px] text-white/50">Most votes play next</p>
+          <p className="mb-3 text-[11px] text-white/50">
+            {room === 'youtube'
+              ? 'Search YouTube — what you pick is what plays'
+              : 'Most votes play next'}
+          </p>
 
           <input
             type="search"
@@ -154,7 +163,7 @@ export function RequestPanel() {
               setQuery(e.target.value)
               setFeedback(null)
             }}
-            placeholder="Search tracks..."
+            placeholder={room === 'youtube' ? 'Search YouTube...' : 'Search tracks...'}
             className="w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-sm text-white placeholder:text-white/40 focus:border-white/25 focus:outline-none"
             autoFocus
           />
@@ -169,28 +178,31 @@ export function RequestPanel() {
               <p className="py-3 text-center text-xs text-white/45">{searchError}</p>
             )}
             {!loading &&
-              results.map((track) => (
-                <button
-                  key={track.spotifyUri}
-                  type="button"
-                  onClick={() => handleRequest(track.spotifyUri)}
-                  disabled={requestingUri !== null}
-                  className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition hover:bg-white/10 disabled:cursor-wait disabled:opacity-60"
-                >
-                  {track.albumArt ? (
-                    <img src={track.albumArt} alt="" className="h-10 w-10 rounded-md object-cover" />
-                  ) : (
-                    <div className="h-10 w-10 rounded-md bg-white/10" />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm text-white">{track.title}</p>
-                    <p className="truncate text-xs text-white/50">{track.artist}</p>
-                  </div>
-                  {requestingUri === track.spotifyUri && (
-                    <span className="text-xs text-white/40">Adding…</span>
-                  )}
-                </button>
-              ))}
+              results.map((track) => {
+                const key = track.youtubeVideoId ?? track.spotifyUri
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => handleRequest(track)}
+                    disabled={requestingKey !== null}
+                    className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition hover:bg-white/10 disabled:cursor-wait disabled:opacity-60"
+                  >
+                    {track.albumArt ? (
+                      <img src={track.albumArt} alt="" className="h-10 w-10 rounded-md object-cover" />
+                    ) : (
+                      <div className="h-10 w-10 rounded-md bg-white/10" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm text-white">{track.title}</p>
+                      <p className="truncate text-xs text-white/50">{track.artist}</p>
+                    </div>
+                    {requestingKey === key && (
+                      <span className="text-xs text-white/40">Adding…</span>
+                    )}
+                  </button>
+                )
+              })}
           </div>
         </div>
       )}

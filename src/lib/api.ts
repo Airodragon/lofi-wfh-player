@@ -1,4 +1,4 @@
-/** Base URL for the radio API. Empty in dev (Vite proxy). Set in production, e.g. https://your-app.up.railway.app */
+/** Base URL for the radio API. Empty in dev (Vite proxy). Set in production, e.g. https://your-api.northflank.app */
 export function getApiBase(): string {
   const base = import.meta.env.VITE_API_URL ?? ''
   return base.replace(/\/$/, '')

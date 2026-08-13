@@ -30,7 +30,7 @@ export function sanitizeChatText(raw: string): string | null {
   return sanitizeText(raw, CHAT_MAX_LENGTH)
 }
 
-export function appendChatMessage(
+export async function appendChatMessage(
   room: Room,
   sessionId: string,
   nickname: string,
@@ -38,8 +38,8 @@ export function appendChatMessage(
   text: string,
   trackTitle: string | null = null,
   trackArtist: string | null = null,
-): ChatMessage {
-  const row = insertChatMessage(
+): Promise<ChatMessage> {
+  const row = await insertChatMessage(
     room,
     sessionId,
     sanitizeNickname(nickname),
@@ -49,10 +49,11 @@ export function appendChatMessage(
     trackTitle,
     trackArtist,
   )
-  pruneChatMessages(room, CHAT_HISTORY_LIMIT)
+  await pruneChatMessages(room, CHAT_HISTORY_LIMIT)
   return rowToMessage(row)
 }
 
-export function listRecentChat(room: Room, limit = CHAT_HISTORY_LIMIT): ChatMessage[] {
-  return listChatMessages(room, limit).map(rowToMessage)
+export async function listRecentChat(room: Room, limit = CHAT_HISTORY_LIMIT): Promise<ChatMessage[]> {
+  const rows = await listChatMessages(room, limit)
+  return rows.map(rowToMessage)
 }
